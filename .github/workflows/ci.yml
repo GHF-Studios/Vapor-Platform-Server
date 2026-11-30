@@ -7,8 +7,8 @@ on:
         required: false
   pull_request:
   push:
-    branches-ignore:
-      - main
+    branches:
+      - dev
 
 permissions:
   contents: read
