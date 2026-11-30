@@ -90,11 +90,24 @@ jobs:
           setup_path = temp / "vapor-setup"
           setup_path.write_bytes(setup_bytes)
           setup_path.chmod(0o700)
+          (temp / "vapor-bootstrap-version.txt").write_text(version + "\n", encoding="ascii")
           print(setup_path)
           PY
 
           setup="$RUNNER_TEMP/vapor-setup"
-          vapor_home="$("$setup" install --channel stable --print-root)"
+          "$setup" install --channel stable
+          bootstrap_version="$(cat "$RUNNER_TEMP/vapor-bootstrap-version.txt")"
+          case "${XDG_DATA_HOME:-}" in
+            /*) vapor_data_root="$XDG_DATA_HOME/vapor" ;;
+            *) vapor_data_root="$HOME/.local/share/vapor" ;;
+          esac
+          app_root="$vapor_data_root/apps/vapor"
+          active_version="$(cat "$app_root/active.version")"
+          if [[ "$active_version" != "$bootstrap_version" ]]; then
+            echo "Installed Vapor version '$active_version' differs from the verified bootstrap '$bootstrap_version'." >&2
+            exit 1
+          fi
+          vapor_home="$app_root/releases/$bootstrap_version"
           target_bin="$vapor_home/bin/x86_64-unknown-linux-gnu"
           test -x "$target_bin/vapor-installer"
           export VAPOR_HOME="$vapor_home"
@@ -253,13 +266,19 @@ jobs:
               raise SystemExit("vapor-setup does not match its authenticated size and digest")
           setup_path = temp / "vapor-setup.exe"
           setup_path.write_bytes(setup_bytes)
+          (temp / "vapor-bootstrap-version.txt").write_text(version + "\n", encoding="ascii")
           print(setup_path)
           '@ | python -
           if ($LASTEXITCODE -ne 0) { throw 'Signed Vapor bootstrap verification failed' }
 
           $setup = Join-Path $env:RUNNER_TEMP 'vapor-setup.exe'
-          $vaporHome = (& $setup install --channel stable --print-root | Select-Object -Last 1).Trim()
-          if (-not $vaporHome) { throw 'Vapor setup returned no installation root' }
+          & $setup install --channel stable
+          if ($LASTEXITCODE -ne 0) { throw 'Vapor setup installation failed' }
+          $bootstrapVersion = (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'vapor-bootstrap-version.txt') -Raw).Trim()
+          $appRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Vapor\apps\vapor'
+          $activeVersion = (Get-Content -LiteralPath (Join-Path $appRoot 'active.version') -Raw).Trim()
+          if ($activeVersion -ne $bootstrapVersion) { throw "Installed Vapor version '$activeVersion' differs from verified bootstrap '$bootstrapVersion'." }
+          $vaporHome = Join-Path (Join-Path $appRoot 'releases') $bootstrapVersion
           $targetBin = Join-Path $vaporHome 'bin\x86_64-pc-windows-msvc'
           $installer = Join-Path $targetBin 'vapor-installer.exe'
           if (-not (Test-Path $installer)) { throw 'Installed Vapor installer binary is missing' }
