@@ -19,8 +19,7 @@ digests, but one record must not impersonate another.
 | Distribution/acquisition binding | Where a particular release is obtained: Vapor Artifact, Steam Workshop, a locally installed Steam depot, or another declared source | Registry records the binding and policy; the provider remains authoritative for acquisition |
 | Composition | A named runnable setup that selects compatible exact content releases and locally acquired prerequisites | Registry (target; not implemented) |
 | Application release | A signed Vapor executable/package release | Artifact Server |
-| Build snapshot | A signed Cargo target directory snapshot restored to accelerate a developer workspace | Build Cache service (currently implemented as snapshot storage/validation/promotion) |
-| Shared compiler cache | Reusable compiler results keyed by the full toolchain/target/flags/environment identity (for example, `sccache`) | Not selected or implemented |
+| Build snapshot | A signed Cargo target directory snapshot that seeds a developer workspace or ephemeral CI build | Build Cache service (currently implemented as snapshot storage/validation/promotion) |
 | Native build operation | A requested build with pinned inputs, executor assignment, progress, logs, cancellation, result, and cleanup | Platform orchestration (candidate path not implemented) |
 
 “Build Cache” is the service/repository name. Its current stored object is a
@@ -40,7 +39,6 @@ to polish:
 | 2 | Build Cache has snapshots but Platform has no durable build-operation lifecycle | A candidate ID or current pointer cannot explain queued/running/failed/cancelled work, executor, inputs, or logs | Platform operation record/API and explicit state machine, correlated with Build Cache promotion |
 | 3 | No native-builder executor produces the supported snapshots; neither target is currently configured | The advertised Windows/Linux developer snapshot path does not exist yet | Provision and lock both VM images on a measured worker, then submit only operation-bound candidates |
 | 4 | Vapor Client snapshot restore/bootstrap is not implemented or proven | Even a promoted server snapshot would not yet guarantee a usable Developer install | Client verifies current target/lock/signature, stages atomically, and falls back to the canonical local build |
-| 5 | A shared compiler-result cache has not been selected | Builds may be slower, but correctness and availability are unaffected | Measure after the snapshot and builder path works; add a distinct optional `sccache` lane only if it wins |
 
 The latest verified primary VPS snapshot is 1 vCPU and 1.8 GiB RAM, and both
 target snapshots are unconfigured. That host is suitable for the present
@@ -146,17 +144,13 @@ Pinned source + Vapor/toolchain locks + target + recipe
   then atomically updates the current snapshot for one target. It owns snapshot
   retention/export and public retrieval. It does not choose or provision an
   executor.
-- **Shared compiler cache:** optional optimization for compiler invocations,
-  keyed by toolchain, target, build flags, wrapper configuration, and guest
-  environment. It changes build time, never build correctness or whether local
-  builds are allowed. It is not the restored Cargo target directory.
 - **Application release:** goes through Artifact Server's signed release
   contract. A Cargo target snapshot is never a user-facing application release.
 
 Current status is deliberately narrower: local Platform service deployment
 builds on the primary VPS; Build Cache has signed snapshot read, validation, and
-promotion code; no VPS/worker build orchestration, shared `sccache` service, or
-durable native-build operation history is implemented. The optional second
+promotion code; no VPS/worker build orchestration or durable native-build
+operation history is implemented. The optional second
 worker and local fallback follow `vapor-build-snapshot-contract.md`; neither
 requires a second public authority.
 
@@ -174,8 +168,8 @@ requires a second public authority.
    Show queued/running/failed/cancelled/published as operation states, not as
    Build Cache snapshot states.
 5. Keep Build Cache candidate validation and atomic current-snapshot promotion
-   independent. Add a shared compiler cache only as a separate optional lane
-   after target identity and benchmark evidence exist.
+   independent from Vapor workspace policy. One signed snapshot path seeds both
+   developer setup and ephemeral CI; do not add a separate per-compile cache.
 6. Add native-builder executors and lifecycle/recovery only after operation
    records, worker permissions, cleanup, cost limits, and local fallback are
    explicit. A service-health check is not evidence that a builder exists.
@@ -186,9 +180,8 @@ requires a second public authority.
   appears in a content manifest.
 - No browser or client can make itself an author or first-party publisher by
   declaring that status in submitted metadata.
-- No compiler cache can replace signed application releases or signed target
-  snapshots.
+- No build snapshot can replace signed application releases.
 - No worker owns public authority, Identity policy, snapshot promotion policy,
   deployment credentials, or long-lived signing keys.
 - No current admin tab, route, or `healthy` status implies that the represented
-  catalog, compiler cache, or builder workflow is complete.
+  catalog, snapshot consumer, or builder workflow is complete.
