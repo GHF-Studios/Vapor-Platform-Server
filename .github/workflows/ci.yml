@@ -16,7 +16,10 @@ permissions:
 jobs:
   linux-vapor-ci:
     name: Vapor-managed Linux checks and node-agent package
-    runs-on: ubuntu-latest
+    # Match Vapor's supported Linux runtime baseline (Ubuntu 22.04 / glibc 2.35).
+    # `ubuntu-latest` advanced to newer glibc and made this bootstrap lane
+    # inconsistent with the signed release payload's declared minimum.
+    runs-on: ubuntu-22.04
     env:
       VAPOR_SOURCE_READ_TOKEN: ${{ secrets.VAPOR_SOURCE_READ_TOKEN || github.token }}
     steps:
