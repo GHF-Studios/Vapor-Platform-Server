@@ -26,19 +26,38 @@ The exact immutable release endpoints are:
 GET /api/updates/v1/vapor/releases/{version}/{platform}/manifest.json
 GET /api/updates/v1/vapor/releases/{version}/{platform}/manifest.json.sig
 GET /api/updates/v1/vapor/releases/{version}/{platform}/vapor.tar.gz
+GET /api/updates/v1/vapor/releases/{version}/{platform}/git.tar.gz
+GET /api/updates/v1/vapor/releases/{version}/{platform}/git-source.tar.gz
+GET /api/updates/v1/vapor/releases/{version}/{platform}/git-notices.tar.gz
 GET /api/updates/v1/vapor/releases/{version}/windows-x86_64/vapor-setup.exe
 GET /api/updates/v1/vapor/releases/{version}/linux-x86_64/vapor-setup
 ```
 
-The channel's `versions.json` endpoint returns the complete, newest-first list
-of stable semantic versions that have a complete immutable release for that
-platform. It is derived from the immutable release directories; advancing a
-stable channel pointer does not require a separate history-file update. Each
-listed version still uses its own immutable manifest and detached signature;
-the endpoint is a discovery index, not a replacement signature. The Installer
-continues to verify the exact manifest bytes before installing. The Homepage
-keeps the channel's latest version as its primary download and renders older
-entries as stable-release history.
+The three `git*.tar.gz` endpoints are optional developer-tool payloads. They
+are published as an all-or-none set in the same immutable release directory;
+the Git binary, corresponding-source bundle, and notices/inventory are each
+covered by the signed manifest's exact size and SHA-256. A release without
+these assets remains schema 1 and behaves as before. Schema 2 requires the
+complete `managed_git` record (`version`, `platform`, `artifact`, `source`, and
+`notices`); both setup and in-app update verification accept schema 1 and 2,
+and reject inconsistent Git URLs, platforms, sizes, or digests. The Player
+archive and its setup executable remain separate from managed Git, so a
+Player-only install does not acquire Developer tools.
+
+The `stable` channel is the distribution channel, not a claim that the SemVer
+has no prerelease marker. During pre-alpha, release versions use the pinned
+compatibility target and rolling product version, for example
+`0.5.0-pre-alpha-0.1.0`. The channel's `versions.json` endpoint returns the
+complete, newest-first list of supported release versions that have a complete
+immutable release for that platform. Pre-alpha history is ordered by its inner
+SemVer, with a final version of the same compatibility target ordered after
+the pre-alpha releases. The index is derived from immutable release
+directories; advancing a stable channel pointer does not require a separate
+history-file update. Each listed version still uses its own immutable manifest
+and detached signature; the endpoint is a discovery index, not a replacement
+signature. The Installer continues to verify the exact manifest bytes before
+installing. The Homepage keeps the channel's latest version as its primary
+download and renders older entries as release history.
 
 The latest JSON response is served byte-for-byte from the selected immutable
 `manifest.json`; its `.sig` response is served byte-for-byte from the matching
@@ -46,12 +65,27 @@ immutable `.sig`. The signature is lowercase hexadecimal Ed25519 over the exact
 manifest response bytes. The client release contract requires checking that
 signature and the artifact size and SHA-256 before staging an update.
 
-Manifest fields are `schema` (integer `1`), `key_id`, SemVer `version`,
+Schema-1 manifest fields are `schema` (integer `1`), `key_id`, SemVer `version`,
 `channel`, `platform`, `minimum_updater_version`, `artifact` (`url`, `size`,
 `sha256`), `setup` (`url`, `size`, `sha256`), and `release_notes_url`. The
 signed setup record identifies the website-distributed `vapor-setup` binary;
 that binary installs only the signed application archive. The manifest is not rewritten or
 re-serialized by the server.
+
+Schema 2 adds `managed_git`: its independent SemVer tool version and matching
+platform plus signed `artifact`, `source`, and `notices` records, each with the
+same `url`, `size`, and lowercase `sha256` shape. Preparation emits schema 2
+only when all three Git inputs are explicitly supplied; it does not build Git
+or change the default release pipeline. Publication requires every declared
+file, verifies all three hashes and sizes before promotion, and installs them
+before advancing the channel pointer. Stable history only advertises schema-2
+releases when all three payload files are present.
+
+The application archive includes `Vapor-Home.toml` alongside its
+`App.vapor.toml`. The installed release root is the active Vapor app home used
+by CLI and Installer discovery; without the marker, setup can activate a
+release but the first managed toolchain or source operation cannot resolve it.
+Bundle preparation validates the marker identity before signing.
 
 ## Preparing and publishing a release
 
@@ -77,9 +111,9 @@ not.
 Example operator flow:
 
 ```text
-bash deploy/scripts/prepare-vapor-release-bundle.sh vapor.tar.gz 0.5.0 stable windows-x86_64 0.5.0 vapor-release-2026 private-ed25519.pem /tmp/vapor-release-0.5.0
+bash deploy/scripts/prepare-vapor-release-bundle.sh vapor.tar.gz 0.5.0-pre-alpha-0.1.0 stable windows-x86_64 0.5.0 vapor-release-2026-11-24 private-ed25519.pem /tmp/vapor-release-0.5.0-pre-alpha-0.1.0
 # Transfer that prepared folder to the VPS through your approved secure method.
-VAPOR_UPDATES_ROOT=/var/lib/vapor-server/updates bash deploy/scripts/publish-vapor-release-bundle.sh /path/to/vapor-release-0.5.0 public-ed25519.pem vapor-release-2026
+VAPOR_UPDATES_ROOT=/var/lib/vapor-server/updates bash deploy/scripts/publish-vapor-release-bundle.sh /path/to/vapor-release-0.5.0-pre-alpha-0.1.0 public-ed25519.pem vapor-release-2026-11-24
 ```
 
 Use a private-key file kept outside the repository and VPS. The key id must
@@ -87,7 +121,7 @@ match a public key trusted by the client build. Release preparation does not
 build Vapor; it packages a previously built archive, which must contain Vapor
 only and no Mad Max game files or extracted game content.
 
-The current Vapor-Client feature branch contains the standalone Windows/Linux
+The Vapor-Client dev branch contains the standalone Windows/Linux
 GUI bootstrap and CLI lifecycle. The Installer pins the production Ed25519
 public key, verifies the exact signed manifest, checks archive size and
 SHA-256, downloads over HTTPS, rejects unsafe archive entries, stages immutable
@@ -101,7 +135,9 @@ and the publish script accepted both against isolated temporary storage. No
 signed release is published on Artifact yet, so the live feed and clean-machine
 bootstrap have not been exercised. The Client now contains a default-branch
 release workflow and restricted publication receiver/provisioning scripts;
-the first live seed release and server/GitHub credential setup remain pending.
+the feed must be seeded with the first signed pre-alpha release before the
+default-branch workflow can publish subsequent releases. No release is
+currently published on Artifact.
 
 ## Restricted CI publication
 
@@ -155,6 +191,9 @@ releases/{version}/{platform}/manifest.json
 releases/{version}/{platform}/manifest.json.sig
 releases/{version}/{platform}/vapor.tar.gz
 releases/{version}/{platform}/vapor-setup[.exe]
+releases/{version}/{platform}/git.tar.gz             # optional, schema 2
+releases/{version}/{platform}/git-source.tar.gz      # optional, schema 2
+releases/{version}/{platform}/git-notices.tar.gz     # optional, schema 2
 ```
 
 The pointer contains only the selected version and a trailing newline is
