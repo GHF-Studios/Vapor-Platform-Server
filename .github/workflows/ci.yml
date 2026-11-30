@@ -7,8 +7,8 @@ on:
         required: false
   pull_request:
   push:
-    branches-ignore:
-      - main
+    branches:
+      - dev
 
 permissions:
   contents: read
@@ -223,7 +223,7 @@ jobs:
           if not isinstance(setup, dict):
               raise SystemExit("release manifest has no signed setup payload")
           setup_url = setup.get("url")
-          expected_url = f"{origin}/api/updates/v1/vapor/releases/{version}/{platform}/vapor-setup"
+          expected_url = f"{origin}/api/updates/v1/vapor/releases/{version}/{platform}/vapor-setup.exe"
           if setup_url != expected_url:
               raise SystemExit("signed setup URL is outside the expected immutable release path")
           expected_size = setup.get("size")
