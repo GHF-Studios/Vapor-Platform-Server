@@ -12,13 +12,32 @@ Current baseline:
 - SQLite-backed identity state;
 - exact-revision deployment from `Vapor-Platform-Server`, approved through the
   authenticated admin UI or the root-only operator command below;
-- state under `/var/lib/vapor-server`;
+- mutable service state under `/var/lib/vapor-server`;
+- Artifact releases and Build Cache snapshots on the private Hetzner Storage Box,
+  mounted at `/srv/vapor-storage`;
 - service env files under `/etc/vapor-server`;
 - source checkout under `/opt/vapor-platform-server`.
 - independent service processes behind one shared Platform admin gateway.
 
 No secrets belong in this repository. The bootstrap script creates server-local
 admin tokens in `/etc/vapor-server/*.env` when those files do not already exist.
+
+Before first bootstrap or deployment, create
+`/etc/vapor-server/storage-box.credentials` on the host as a root-owned `0600`
+file with `username=u736941` and the Storage Box SMB password on a `password=`
+line. Do not put this file in Git or a CI secret. Bootstrap installs
+`cifs-utils`, creates and enables the encrypted SMB mount at
+`/srv/vapor-storage`, and copies any existing Artifact and Build Cache trees to
+`artifact/` and `build-cache/` on the share. It compares content manifests
+before promoting copies and retains the original local trees. A root-only
+migration record prevents stale local copies from overwriting later remote
+changes. If the mount or credentials are unavailable, Artifact and Build Cache
+stay stopped; they never fall back to VPS-local storage. Their existing HTTPS
+APIs remain unchanged. The CIFS mount uses soft I/O failure behavior so a
+Storage Box outage returns errors to a request instead of waiting indefinitely.
+Hourly exports intentionally do not duplicate Artifact or Build Cache payloads
+onto the VPS disk. Full recovery archives record that the same Storage Box must
+be reattached; they are not an independent backup of its contents.
 
 ## First-run outline
 
@@ -74,6 +93,11 @@ console remains separately disabled by default.
   builds/restarts each independently runnable service. It writes a safe
   latest-result record under
   `${VAPOR_STATE_ROOT}/operations/`.
+- `scripts/configure-storage-box.sh`: install and verify the host's SMB mount,
+  migrate legacy Artifact and Build Cache trees by verified staged copies, and
+  fail closed when the share is missing or points somewhere unexpected. Use
+  `--preflight` during recovery before services are quiesced; `--restore` is
+  reserved for the post-restore activation sequence.
 - `scripts/deploy-service.py`: deploy one approved, allowlisted target in
   services mode. The request pins the complete Platform composition; the
   worker builds only the selected package from an isolated temporary clone,
@@ -161,11 +185,11 @@ console remains separately disabled by default.
   explicitly allowlisted service state, without host configuration or secrets
 - `scripts/backup-state-only-to-usb.ps1`: copy and verify state-only generations
   to the owner-controlled USB without pruning the legacy archive set
-  under `/var/backups/vapor-server`. The target schema includes service state,
-  `/etc/vapor-server` credentials/configuration, selected host routing files,
-  and exact source/submodule pins. The archive is intentionally unencrypted;
-  build-cache target output is excluded as reproducible. An atomic latest
-  pointer is published only after validation and SHA-256 calculation.
+  under `/var/backups/vapor-server`. The state-only schema contains allowlisted
+  service state only: no `/etc/vapor-server` configuration, credentials, host
+  routing files, source pins, Artifact releases, or Build Cache payloads. An
+  atomic latest pointer is published only after validation and SHA-256
+  calculation.
 - `scripts/backup-to-usb.ps1`: pull unseen completed archives to an explicitly
   selected USB directory over the owner's existing SSH key. The script
   verifies SHA-256 before retaining a copy, rechecks every indexed generation
@@ -279,10 +303,12 @@ hashed this run from archive files merely retained on the drive.
   this gateway alongside the independently deployed services. The gateway
   source change is not live until an approved deployment installs it.
 - `systemd/vapor-artifact.service`: independently runnable immutable release
-  delivery service.
+  delivery service. Its release data is owned at
+  `/srv/vapor-storage/artifact` on the Storage Box.
 - `systemd/vapor-build-cache.service`: independently runnable target snapshot
-  service; state lives under
-  `/var/lib/vapor-server/build-cache`.
+  service; snapshots live under `/srv/vapor-storage/build-cache` on the Storage
+  Box. A missing mount binds both services to the unavailable mount and prevents
+  local-path fallback.
 - `docs/vapor-build-snapshot-contract.md`: contract for one signed rolling
   compiler snapshot per locked target. An optional second VPS may build
   candidates; the local path remains available when no worker exists. This

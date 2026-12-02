@@ -255,6 +255,7 @@ for binary in "${REQUIRED_BINARIES[@]}"; do
   fi
 done
 python3 "${SCRIPT_DIR}/restore_host_preflight.py" || exit 1
+"${SCRIPT_DIR}/configure-storage-box.sh" --preflight
 
 install_dir root root 0700 "${BACKUP_ROOT}"
 TMP_DIR="$(mktemp -d "${BACKUP_ROOT}/.restore.XXXXXX")"
@@ -463,6 +464,24 @@ cp -a "${BUNDLE_ROOT}/config/vapor-server/." "${VAPOR_CONFIG_DIR}/"
 chown -R "root:${VAPOR_GROUP}" "${VAPOR_CONFIG_DIR}"
 find "${VAPOR_CONFIG_DIR}" -type d -exec chmod 0750 {} +
 find "${VAPOR_CONFIG_DIR}" -type f -exec chmod 0640 {} +
+STORAGE_CREDENTIAL_BACKUP="${PRE_RESTORE_PATH}/config/vapor-server/storage-box.credentials"
+if [ -f "${STORAGE_CREDENTIAL_BACKUP}" ] && [ ! -L "${STORAGE_CREDENTIAL_BACKUP}" ]; then
+  install -o root -g root -m 0600 "${STORAGE_CREDENTIAL_BACKUP}" \
+    "${VAPOR_CONFIG_DIR}/storage-box.credentials"
+elif [ ! -f "${VAPOR_CONFIG_DIR}/storage-box.credentials" ] || \
+  [ -L "${VAPOR_CONFIG_DIR}/storage-box.credentials" ]; then
+  echo "error: Storage Box credentials must be provisioned on this host before recovery activation" >&2
+  exit 1
+fi
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_HOST "${VAPOR_STORAGE_BOX_HOST}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_SHARE "${VAPOR_STORAGE_BOX_SHARE}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_USER "${VAPOR_STORAGE_BOX_USER}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_MOUNT "${VAPOR_STORAGE_MOUNT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_CREDENTIALS "${VAPOR_STORAGE_CREDENTIALS}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_UPDATES_ROOT "${VAPOR_UPDATES_ROOT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_BUILD_CACHE_ROOT "${VAPOR_BUILD_CACHE_ROOT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/artifact.env" VAPOR_UPDATES_ROOT "${VAPOR_UPDATES_ROOT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/build-cache.env" VAPOR_BUILD_CACHE_ROOT "${VAPOR_BUILD_CACHE_ROOT}"
 
 CADDY_INSTALLED="true"
 install -D -o root -g root -m 0644 \
@@ -494,6 +513,7 @@ for link in /etc/systemd/system/timers.target.wants/vapor-ssh-expire-*.timer; do
 done
 
 systemctl daemon-reload
+"${SCRIPT_DIR}/configure-storage-box.sh" --restore
 caddy validate --config /etc/caddy/Caddyfile
 systemctl enable --now caddy.service
 systemctl enable --now vapor-platform-ops.socket

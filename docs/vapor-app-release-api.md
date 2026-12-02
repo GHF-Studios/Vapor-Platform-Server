@@ -113,7 +113,7 @@ Example operator flow:
 ```text
 bash deploy/scripts/prepare-vapor-release-bundle.sh vapor.tar.gz 0.5.0-pre-alpha-0.1.0 stable windows-x86_64 0.5.0 vapor-release-2026-11-24 private-ed25519.pem /tmp/vapor-release-0.5.0-pre-alpha-0.1.0
 # Transfer that prepared folder to the VPS through your approved secure method.
-VAPOR_UPDATES_ROOT=/var/lib/vapor-server/updates bash deploy/scripts/publish-vapor-release-bundle.sh /path/to/vapor-release-0.5.0-pre-alpha-0.1.0 public-ed25519.pem vapor-release-2026-11-24
+VAPOR_UPDATES_ROOT=/srv/vapor-storage/artifact bash deploy/scripts/publish-vapor-release-bundle.sh /path/to/vapor-release-0.5.0-pre-alpha-0.1.0 public-ed25519.pem vapor-release-2026-11-24
 ```
 
 Use a private-key file kept outside the repository and VPS. The key id must
@@ -181,7 +181,7 @@ Cargo build, staging, and output-root discovery go through Vapor.
 
 ## Operator-managed storage
 
-`VAPOR_UPDATES_ROOT` defaults to `/var/lib/vapor-server/updates`. No upload or
+`VAPOR_UPDATES_ROOT` defaults to `/srv/vapor-storage/artifact`. No upload or
 publish route exists. The operator script stages the verified, signed bundle
 into this tree and atomically updates a channel pointer:
 
