@@ -267,6 +267,22 @@ if [ "${RECOVERY_STAGING}" = "1" ]; then
   exit 0
 fi
 
+# Keep the root-owned forced-command entry point aligned with the reviewed
+# source installed in /usr/local/sbin. The publisher setup is optional on
+# hosts where it has never been configured; when present, refresh it on every
+# normal deployment so a code fix does not require rerunning the one-time
+# account/key installer.
+RELEASE_PUBLISH_RECEIVER=/usr/local/sbin/vapor-release-publish-receiver
+RELEASE_PUBLISH_RECEIVER_SOURCE="${VAPOR_DEPLOY_ROOT}/deploy/scripts/vapor-release-publish-receiver.sh"
+if [ -e "${RELEASE_PUBLISH_RECEIVER}" ] || [ -L "${RELEASE_PUBLISH_RECEIVER}" ]; then
+  if [ ! -f "${RELEASE_PUBLISH_RECEIVER}" ] || [ -L "${RELEASE_PUBLISH_RECEIVER}" ]; then
+    echo "error: release publisher receiver is not a regular, non-symlink file" >&2
+    exit 1
+  fi
+  install -o root -g root -m 0755 \
+    "${RELEASE_PUBLISH_RECEIVER_SOURCE}" "${RELEASE_PUBLISH_RECEIVER}"
+fi
+
 systemctl restart vapor-homepage.service
 systemctl restart vapor-docs.service
 systemctl restart vapor-identity.service
