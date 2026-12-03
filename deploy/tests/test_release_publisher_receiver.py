@@ -12,6 +12,7 @@ RECEIVER = REPOSITORY / "deploy/scripts/vapor-release-publish-receiver.sh"
 
 
 class ReleasePublisherReceiverTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "the deployment receiver is a Linux shell entrypoint")
     def test_receiver_reads_compressed_bundle_from_stdin(self):
         version = "0.5.0-pre-alpha-0.1.5"
         platform = "linux-x86_64"
