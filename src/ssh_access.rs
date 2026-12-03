@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use std::path::PathBuf;
@@ -27,6 +28,8 @@ struct SshAccessState {
     identity_root_authz_token: Option<String>,
     public_origin: String,
     ssh_host: String,
+    ssh_port: Option<u16>,
+    ssh_host_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +39,7 @@ struct CreateSshRequest {
     purpose: String,
     requested_capabilities: Vec<String>,
     requested_duration_seconds: i64,
+    status_token: String,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +105,28 @@ struct CreatedSshRequest {
 }
 
 #[derive(Serialize)]
+struct SshConnectionMetadata {
+    host: String,
+    port: u16,
+    host_key: String,
+}
+
+#[derive(Serialize)]
+struct RequesterSshStatus {
+    id: String,
+    fingerprint: String,
+    requested_capabilities: Vec<String>,
+    granted_capabilities: Vec<String>,
+    status: String,
+    detail: Option<String>,
+    username: Option<String>,
+    host: String,
+    port: u16,
+    expires_at_unix: Option<i64>,
+    version: i64,
+}
+
+#[derive(Serialize)]
 struct RootOperation<'a> {
     operation: &'a str,
     request_id: &'a str,
@@ -153,7 +179,9 @@ fn parse_root_operation_output(
 
 pub(crate) fn router() -> Router {
     Router::new()
+        .route("/api/ssh-access/connection", get(get_connection_metadata))
         .route("/api/ssh-access/requests", post(create_request))
+        .route("/api/ssh-access/requests/{id}", get(get_request_status))
         .route("/api/admin/ssh-access/requests", get(list_requests))
         .route(
             "/api/admin/ssh-access/requests/{id}/events",
@@ -192,6 +220,7 @@ pub(crate) async fn initialize() -> Result<(), Box<dyn std::error::Error>> {
             requester_credential_id TEXT NOT NULL,
             requester_profile_id TEXT NOT NULL,
             status TEXT NOT NULL CHECK(status IN ('pending','provisioning','active','failed','rejected','revoked','expired')),
+            status_token_sha256 TEXT,
             version INTEGER NOT NULL DEFAULT 1 CHECK(version > 0),
             created_at_unix INTEGER NOT NULL,
             expires_at_unix INTEGER,
@@ -267,7 +296,174 @@ fn state() -> SshAccessState {
         identity_root_authz_token: std::env::var("VAPOR_PLATFORM_IDENTITY_AUTHZ_TOKEN").ok(),
         public_origin: crate::admin_auth::browser_admin_origin(),
         ssh_host: std::env::var("VAPOR_SSH_ACCESS_HOST").unwrap_or(domain),
+        ssh_port: match std::env::var("VAPOR_SSH_ACCESS_PORT") {
+            Ok(value) => value.parse::<u16>().ok().filter(|port| *port > 0),
+            Err(_) => Some(22),
+        },
+        ssh_host_key: std::env::var("VAPOR_SSH_ACCESS_HOST_KEY").ok(),
     }
+}
+
+#[derive(Serialize)]
+struct SshConnectionMetadataResponse {
+    host: String,
+    port: u16,
+    host_key: String,
+}
+
+fn connection_metadata(
+    host: &str,
+    port: &str,
+    host_key: Option<&str>,
+) -> Result<SshConnectionMetadata, ()> {
+    if !valid_ssh_host(host) {
+        return Err(());
+    }
+    let port = port.parse::<u16>().map_err(|_| ())?;
+    if port == 0 {
+        return Err(());
+    }
+    let key = crate::ssh_key::parse_ed25519_public_key(host_key.ok_or(())?).map_err(|_| ())?;
+    Ok(SshConnectionMetadata {
+        host: host.to_owned(),
+        port,
+        host_key: key.canonical,
+    })
+}
+
+fn valid_ssh_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.chars().any(char::is_control) {
+        return false;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
+}
+
+async fn get_connection_metadata(State(state): State<SshAccessState>) -> Response {
+    let Some(port) = state.ssh_port else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Ok(metadata) = connection_metadata(
+        &state.ssh_host,
+        &port.to_string(),
+        state.ssh_host_key.as_deref(),
+    ) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    Json(SshConnectionMetadataResponse {
+        host: metadata.host,
+        port: metadata.port,
+        host_key: metadata.host_key,
+    })
+    .into_response()
+}
+
+async fn get_request_status(
+    State(state): State<SshAccessState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = bearer_token(&headers) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !valid_id(&id) || !valid_status_token(token) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(port) = state.ssh_port else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match requester_status(
+        &state.pool,
+        &id,
+        token,
+        &state.ssh_host,
+        port,
+        unix_now(),
+    )
+    .await
+    {
+        Ok(Some(status)) => Json(status).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+fn valid_status_token(token: &str) -> bool {
+    (32..=512).contains(&token.len()) && !token.chars().any(char::is_control)
+}
+
+fn status_token_sha256(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+
+fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+        == 0
+}
+
+async fn requester_status(
+    pool: &SqlitePool,
+    id: &str,
+    token: &str,
+    host: &str,
+    port: u16,
+    now: i64,
+) -> Result<Option<RequesterSshStatus>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT status_token_sha256, fingerprint, requested_capabilities_json,
+                granted_capabilities_json, status, operation_detail, version, expires_at_unix
+         FROM platform_ssh_access_requests WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let Some(stored_hash) = row.try_get::<Option<String>, _>("status_token_sha256").ok().flatten() else {
+        return Ok(None);
+    };
+    if !constant_time_equal(
+        stored_hash.as_bytes(),
+        status_token_sha256(token).as_bytes(),
+    ) {
+        return Ok(None);
+    }
+
+    let mut status: String = row.try_get("status")?;
+    let expires_at_unix: Option<i64> = row.try_get("expires_at_unix")?;
+    if status == "active" && expires_at_unix.is_some_and(|expires_at| expires_at <= now) {
+        status = "expired".to_owned();
+    }
+    let username = (status == "active").then(|| {
+        format!("vpssh_{}", id.split('-').next().unwrap_or_default())
+    });
+    Ok(Some(RequesterSshStatus {
+        id: id.to_owned(),
+        fingerprint: row.try_get("fingerprint")?,
+        requested_capabilities: serde_json::from_str(&row.try_get::<String, _>("requested_capabilities_json")?)
+            .unwrap_or_default(),
+        granted_capabilities: serde_json::from_str(&row.try_get::<String, _>("granted_capabilities_json")?)
+            .unwrap_or_default(),
+        status,
+        detail: row.try_get("operation_detail")?,
+        username,
+        host: host.to_owned(),
+        port,
+        expires_at_unix,
+        version: row.try_get("version")?,
+    }))
 }
 
 async fn create_request(
@@ -280,6 +476,9 @@ async fn create_request(
     };
     if let Err(message) = validate_request(&request) {
         return (StatusCode::BAD_REQUEST, message).into_response();
+    }
+    if !valid_status_token(&request.status_token) {
+        return (StatusCode::BAD_REQUEST, "invalid status token\n").into_response();
     }
     let key = match crate::ssh_key::parse_ed25519_public_key(&request.public_key) {
         Ok(key) => key,
@@ -334,8 +533,8 @@ async fn create_request(
     let result = sqlx::query(
         "INSERT INTO platform_ssh_access_requests
          (id, public_key, fingerprint, purpose, requested_capabilities_json, requester_credential_id,
-          requester_profile_id, requested_duration_seconds, status, version, created_at_unix)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?)",
+          requester_profile_id, requested_duration_seconds, status_token_sha256, status, version, created_at_unix)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?)",
     )
     .bind(&id)
     .bind(key.canonical)
@@ -345,6 +544,7 @@ async fn create_request(
     .bind(credential.credential_id)
     .bind(credential.actor_profile_id)
     .bind(request.requested_duration_seconds)
+    .bind(status_token_sha256(&request.status_token))
     .bind(unix_now())
     .execute(&state.pool)
     .await;
@@ -947,6 +1147,48 @@ async fn no_store(request: Request<Body>, next: Next) -> Response {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ssh_connection_metadata_requires_a_valid_host_port_and_ed25519_host_key() {
+        let valid = connection_metadata(
+            "vapor.ghf-studios.site",
+            "2222",
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        );
+        assert!(valid.is_ok());
+
+        assert!(connection_metadata("bad host", "22", Some("ssh-ed25519 key")).is_err());
+        assert!(connection_metadata("vapor.ghf-studios.site", "0", Some("ssh-ed25519 key")).is_err());
+        assert!(connection_metadata("vapor.ghf-studios.site", "22", None).is_err());
+        assert!(connection_metadata("vapor.ghf-studios.site", "22", Some("ssh-ed25519 key")).is_err());
+    }
+
+    #[tokio::test]
+    async fn requester_status_proof_is_scoped_and_read_only() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE platform_ssh_access_requests (id TEXT PRIMARY KEY, status_token_sha256 TEXT, fingerprint TEXT, requested_capabilities_json TEXT, granted_capabilities_json TEXT, status TEXT, operation_detail TEXT, version INTEGER, expires_at_unix INTEGER, created_at_unix INTEGER)")
+            .execute(&pool).await.unwrap();
+        for (id, proof, status) in [("request-a", "proof-a", "active"), ("request-b", "proof-b", "pending")] {
+            sqlx::query("INSERT INTO platform_ssh_access_requests (id,status_token_sha256,fingerprint,requested_capabilities_json,granted_capabilities_json,status,version,expires_at_unix,created_at_unix) VALUES (?,?,?,?,?,?,1,2000,1000)")
+                .bind(id).bind(status_token_sha256(proof)).bind("SHA256:fingerprint").bind("[\"vapor_deploy\"]").bind("[\"vapor_deploy\"]").bind(status)
+                .execute(&pool).await.unwrap();
+        }
+
+        let own = requester_status(&pool, "request-a", "proof-a", "vapor.ghf-studios.site", 2222, 1500)
+            .await.unwrap().expect("own proof returns request");
+        assert_eq!(own.id, "request-a");
+        assert_eq!(own.status, "active");
+        assert!(requester_status(&pool, "request-a", "proof-b", "vapor.ghf-studios.site", 2222, 1500).await.unwrap().is_none());
+        assert!(requester_status(&pool, "request-a", "wrong", "vapor.ghf-studios.site", 2222, 1500).await.unwrap().is_none());
+
+        let row = sqlx::query("SELECT status,version FROM platform_ssh_access_requests WHERE id='request-a'").fetch_one(&pool).await.unwrap();
+        assert_eq!(row.get::<String,_>("status"), "active");
+        assert_eq!(row.get::<i64,_>("version"), 1);
+    }
+
     async fn grant_transition_pool(created_at: i64) -> SqlitePool {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -1116,6 +1358,8 @@ mod tests {
             identity_root_authz_token: None,
             public_origin: "https://example.invalid".to_owned(),
             ssh_host: "example.invalid".to_owned(),
+            ssh_port: Some(22),
+            ssh_host_key: None,
         };
         let response = list_request_events(
             State(state),
