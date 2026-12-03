@@ -27,6 +27,13 @@ pub async fn ensure_audit_actor_columns(pool: &SqlitePool) -> Result<(), sqlx::E
         .await?;
         ensure_column(
             &mut connection,
+            "platform_ssh_access_requests",
+            "status_token_sha256",
+            "TEXT",
+        )
+        .await?;
+        ensure_column(
+            &mut connection,
             "platform_ssh_access_events",
             "actor_kind",
             "TEXT NOT NULL DEFAULT 'identity_profile'",
@@ -149,6 +156,12 @@ mod tests {
 
         ensure_audit_actor_columns(&pool).await.unwrap();
         ensure_audit_actor_columns(&pool).await.unwrap();
+
+        let columns = sqlx::query("PRAGMA table_info(platform_ssh_access_requests)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(columns.iter().any(|row| row.get::<String, _>("name") == "status_token_sha256"));
 
         sqlx::query("INSERT INTO platform_ssh_access_requests (id, requester_profile_id, status, created_at_unix) VALUES ('identity', 'profile-1', 'pending', 10)")
             .execute(&pool).await.unwrap();
