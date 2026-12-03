@@ -200,7 +200,7 @@ if git_version and not semver.fullmatch(git_version):
     sys.exit("error: managed Git version must be valid SemVer")
 if git_version and ("-" in git_version or "+" in git_version):
     sys.exit("error: managed Git version must be a stable SemVer release")
-if openssh_version and (not segment.fullmatch(openssh_version) or not git_version):
+if openssh_version and not segment.fullmatch(openssh_version):
     sys.exit("error: managed OpenSSH requires a safe upstream version label and managed Git")
 if platform not in {"windows-x86_64", "linux-x86_64"}:
     sys.exit("error: unsupported release platform")
