@@ -31,7 +31,8 @@ chmod 0700 "$stage"
 cleanup() { rm -rf -- "$stage"; }
 trap cleanup EXIT
 
-python3 - "$stage" "$platform" <<'PY'
+validator="$stage/validate-bundle.py"
+cat > "$validator" <<'PY'
 import os
 import re
 import sys
@@ -150,4 +151,5 @@ if pointer != version:
     sys.exit("error: stable pointer does not match the immutable release version")
 PY
 
+python3 "$validator" "$stage" "$platform"
 bash "$publisher" "$stage" "$public_key" "$key_id"
