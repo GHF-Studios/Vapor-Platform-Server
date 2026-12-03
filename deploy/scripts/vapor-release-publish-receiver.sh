@@ -20,7 +20,7 @@ public_key="${VAPOR_RELEASE_PUBLIC_KEY:-/etc/vapor-server/release-keys/vapor-rel
 key_id=vapor-release-2026-11-24
 updates_root="${VAPOR_UPDATES_ROOT:-/var/lib/vapor-server/updates}"
 export VAPOR_UPDATES_ROOT="$updates_root"
-if [[ ! -x "$publisher" || ! -f "$public_key" ]]; then
+if [[ ! -f "$publisher" || -L "$publisher" || ! -f "$public_key" || -L "$public_key" ]]; then
   echo "error: deployed publisher or trusted release public key is unavailable" >&2
   exit 1
 fi
