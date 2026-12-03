@@ -13,7 +13,7 @@ RECEIVER = REPOSITORY / "deploy/scripts/vapor-release-publish-receiver.sh"
 
 class ReleasePublisherReceiverTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "the deployment receiver is a Linux shell entrypoint")
-    def test_receiver_reads_compressed_bundle_from_stdin(self):
+    def test_receiver_accepts_managed_openssh_bundle_from_stdin(self):
         version = "0.5.0-pre-alpha-0.1.5"
         platform = "linux-x86_64"
         files = {
@@ -22,6 +22,9 @@ class ReleasePublisherReceiverTests(unittest.TestCase):
             f"releases/{version}/{platform}/manifest.json.sig": b"signature",
             f"releases/{version}/{platform}/vapor.tar.gz": b"payload",
             f"releases/{version}/{platform}/vapor-setup": b"setup",
+            f"releases/{version}/{platform}/openssh.tar.gz": b"openssh",
+            f"releases/{version}/{platform}/openssh-source.tar.gz": b"source",
+            f"releases/{version}/{platform}/openssh-notices.tar.gz": b"notices",
         }
         directories = {
             "channels",
@@ -56,6 +59,7 @@ class ReleasePublisherReceiverTests(unittest.TestCase):
                 "bundle=$1\n"
                 f"test \"$(cat \"$bundle/channels/stable/{platform}.version\")\" = \"{version}\"\n"
                 f"test -s \"$bundle/releases/{version}/{platform}/vapor-setup\"\n"
+                f"test -s \"$bundle/releases/{version}/{platform}/openssh-source.tar.gz\"\n"
                 "echo 'publisher received validated bundle'\n"
             )
             publisher.chmod(0o755)
