@@ -92,7 +92,16 @@ with archive:
             if version is not None and version != parts[1]:
                 sys.exit("error: bundle contains more than one release version")
             version = parts[1]
-            if parts[3] not in {"manifest.json", "manifest.json.sig", "vapor.tar.gz", expected_setup}:
+            allowed_release_files = {
+                "manifest.json",
+                "manifest.json.sig",
+                "vapor.tar.gz",
+                expected_setup,
+                "openssh.tar.gz",
+                "openssh-source.tar.gz",
+                "openssh-notices.tar.gz",
+            }
+            if parts[3] not in allowed_release_files:
                 sys.exit(f"error: bundle contains an unexpected release file: {normalized}")
             destination = root / normalized
         else:
@@ -106,6 +115,12 @@ with archive:
             max_file = 256
         elif normalized.endswith("vapor-setup") or normalized.endswith("vapor-setup.exe"):
             max_file = 256 * 1024 * 1024
+        elif normalized.endswith("openssh.tar.gz"):
+            max_file = 512 * 1024 * 1024
+        elif normalized.endswith("openssh-source.tar.gz"):
+            max_file = 128 * 1024 * 1024
+        elif normalized.endswith("openssh-notices.tar.gz"):
+            max_file = 8 * 1024 * 1024
         if member.size < 0 or member.size > max_file:
             sys.exit(f"error: bundle file size is outside policy: {normalized}")
         total += member.size
@@ -128,15 +143,21 @@ with archive:
 
 if version is None:
     sys.exit("error: release bundle contains no platform archive")
-expected = {
+release_root = f"releases/{version}/{platform}"
+required_files = {
     f"channels/stable/{platform}.version",
-    f"releases/{version}/{platform}/manifest.json",
-    f"releases/{version}/{platform}/manifest.json.sig",
-    f"releases/{version}/{platform}/vapor.tar.gz",
-    f"releases/{version}/{platform}/{expected_setup}",
+    f"{release_root}/manifest.json",
+    f"{release_root}/manifest.json.sig",
+    f"{release_root}/vapor.tar.gz",
+    f"{release_root}/{expected_setup}",
 }
-if files != expected:
-    sys.exit(f"error: bundle file set is incomplete or unexpected: {sorted(files ^ expected)}")
+managed_openssh_files = {
+    f"{release_root}/openssh.tar.gz",
+    f"{release_root}/openssh-source.tar.gz",
+    f"{release_root}/openssh-notices.tar.gz",
+}
+if files not in (required_files, required_files | managed_openssh_files):
+    sys.exit(f"error: bundle file set is incomplete or unexpected: {sorted(files ^ required_files)}")
 expected_directories = {
     "channels",
     "channels/stable",
