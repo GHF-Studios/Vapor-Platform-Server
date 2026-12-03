@@ -81,6 +81,15 @@ file, verifies all three hashes and sizes before promotion, and installs them
 before advancing the channel pointer. Stable history only advertises schema-2
 releases when all three payload files are present.
 
+Schema 3 adds `managed_openssh`, with the exact upstream version label,
+platform, and signed `artifact`, `source`, and `notices` records. OpenSSH's
+version is an opaque upstream label (for example `10.6p2`), not SemVer. A
+schema-3 release requires all three OpenSSH assets and may include the
+schema-2 `managed_git` record when available. Core and Installer verify the
+same immutable records before Vapor installs OpenSSH under User Data. The
+provider uses the signed archive; the separate source and notices assets
+preserve the upstream source and redistribution notices for the release.
+
 The application archive includes `Vapor-Home.toml` alongside its
 `App.vapor.toml`. The installed release root is the active Vapor app home used
 by CLI and Installer discovery; without the marker, setup can activate a
@@ -194,6 +203,9 @@ releases/{version}/{platform}/vapor-setup[.exe]
 releases/{version}/{platform}/git.tar.gz             # optional, schema 2
 releases/{version}/{platform}/git-source.tar.gz      # optional, schema 2
 releases/{version}/{platform}/git-notices.tar.gz     # optional, schema 2
+releases/{version}/{platform}/openssh.tar.gz         # required, schema 3
+releases/{version}/{platform}/openssh-source.tar.gz  # required, schema 3
+releases/{version}/{platform}/openssh-notices.tar.gz # required, schema 3
 ```
 
 The pointer contains only the selected version and a trailing newline is

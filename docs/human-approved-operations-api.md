@@ -97,6 +97,26 @@ narrower than requested, up to the server-wide eight-hour maximum.
 | `POST /api/admin/ssh-access/requests/{id}/reject` | Root browser session, same-origin, explicit confirmation, expected version | Reject a pending request and discard its stored public key |
 | `POST /api/admin/ssh-access/grants/{id}/revoke` | Root browser session, same-origin, explicit confirmation, expected version | Remove a grant and terminate its sessions |
 
+Vapor clients fetch SSH connection metadata from
+`GET /api/ssh-access/connection` over the same HTTPS origin. It returns the
+configured host, port, and canonical Ed25519 host public key; the host key must
+be configured as `VAPOR_SSH_ACCESS_HOST_KEY` and must parse as an OpenSSH
+`ssh-ed25519` key. A missing or invalid key makes the endpoint unavailable so
+clients fail closed. `VAPOR_SSH_ACCESS_HOST` selects the destination and
+`VAPOR_SSH_ACCESS_PORT` optionally selects a non-default port (default `22`).
+Clients pin the returned key only after explicit fingerprint confirmation.
+
+When submitting a request, Vapor includes a random request-scoped
+`status_token`. Platform stores only its SHA-256 digest. The client later uses
+that token as a bearer credential with `GET /api/ssh-access/requests/{id}`;
+this endpoint returns only the matching request's requester-facing status,
+capabilities, assigned account/host, expiry, and version. Missing, wrong, or
+another request's token all return the same not-found response. The token can
+read that request only; it cannot approve, revoke, or alter a grant. Both
+metadata and status responses carry `Cache-Control: no-store`. Identity
+confirmation still authorizes submission only; the Platform root operator's
+separate approval remains mandatory.
+
 Grant capabilities are `vapor_deploy`, `vapor_service_control`, and
 `host_admin`; a shell with no sudo is implicit. The operator can reduce or
 expand the request within this allowlist and the eight-hour hard limit. The host-admin grant is

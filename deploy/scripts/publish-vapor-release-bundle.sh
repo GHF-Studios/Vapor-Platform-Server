@@ -112,10 +112,16 @@ setup_path="$release_directory/$setup_name"
 git_artifact_path="$release_directory/git.tar.gz"
 git_source_path="$release_directory/git-source.tar.gz"
 git_notices_path="$release_directory/git-notices.tar.gz"
+openssh_artifact_path="$release_directory/openssh.tar.gz"
+openssh_source_path="$release_directory/openssh-source.tar.gz"
+openssh_notices_path="$release_directory/openssh-notices.tar.gz"
 export VAPOR_RELEASE_SETUP_PATH="$setup_path"
 export VAPOR_RELEASE_GIT_ARTIFACT_PATH="$git_artifact_path"
 export VAPOR_RELEASE_GIT_SOURCE_PATH="$git_source_path"
 export VAPOR_RELEASE_GIT_NOTICES_PATH="$git_notices_path"
+export VAPOR_RELEASE_OPENSSH_ARTIFACT_PATH="$openssh_artifact_path"
+export VAPOR_RELEASE_OPENSSH_SOURCE_PATH="$openssh_source_path"
+export VAPOR_RELEASE_OPENSSH_NOTICES_PATH="$openssh_notices_path"
 if [ ! -f "$manifest_path" ] || [ ! -f "$signature_path" ] || [ ! -f "$archive_path" ] || [ ! -f "$setup_path" ]; then
   echo "error: bundle is missing its manifest, signature, archive, or setup executable" >&2
   exit 1
@@ -132,6 +138,20 @@ for path in "$git_artifact_path" "$git_source_path" "$git_notices_path"; do
 done
 if [ "$git_asset_count" -ne 0 ] && [ "$git_asset_count" -ne 3 ]; then
   echo "error: managed Git bundle must contain binary, source, and notices assets together" >&2
+  exit 1
+fi
+openssh_asset_count=0
+for path in "$openssh_artifact_path" "$openssh_source_path" "$openssh_notices_path"; do
+  if [ -e "$path" ]; then
+    if [ ! -f "$path" ] || [ -L "$path" ]; then
+      echo "error: managed OpenSSH asset is not a regular file: $path" >&2
+      exit 1
+    fi
+    openssh_asset_count=$((openssh_asset_count + 1))
+  fi
+done
+if [ "$openssh_asset_count" -ne 0 ] && [ "$openssh_asset_count" -ne 3 ]; then
+  echo "error: managed OpenSSH bundle must contain archive, source, and notices assets together" >&2
   exit 1
 fi
 
@@ -187,8 +207,8 @@ base_fields = {
     "release_notes_url",
 }
 schema = manifest.get("schema")
-expected_fields = base_fields | ({"managed_git"} if schema == 2 else set())
-if schema not in (1, 2) or set(manifest) != expected_fields:
+expected_fields = base_fields | ({"managed_git"} if schema == 2 or "managed_git" in manifest else set()) | ({"managed_openssh"} if schema == 3 else set())
+if schema not in (1, 2, 3) or set(manifest) != expected_fields:
     sys.exit("error: manifest fields do not match the supported release schema")
 if type(schema) is not int:
     sys.exit("error: unsupported manifest schema")
@@ -261,14 +281,15 @@ if (
 ):
     sys.exit("error: setup executable size/hash does not match the signed manifest")
 managed_git = manifest.get("managed_git")
+managed_openssh = manifest.get("managed_openssh")
 git_asset_paths = {
     "artifact": os.environ["VAPOR_RELEASE_GIT_ARTIFACT_PATH"],
     "source": os.environ["VAPOR_RELEASE_GIT_SOURCE_PATH"],
     "notices": os.environ["VAPOR_RELEASE_GIT_NOTICES_PATH"],
 }
-if schema == 1 and managed_git is not None:
+if schema == 1 and (managed_git is not None or managed_openssh is not None):
     sys.exit("error: schema-1 manifest cannot contain managed Git assets")
-if schema == 2:
+if schema == 2 or managed_git is not None:
     if not isinstance(managed_git, dict) or set(managed_git) != {"version", "platform", "artifact", "source", "notices"}:
         sys.exit("error: schema-2 manifest must contain the complete managed Git record")
     if not isinstance(managed_git.get("version"), str) or not semver.fullmatch(managed_git["version"]):
@@ -306,6 +327,43 @@ if schema == 2:
             sys.exit(f"error: managed Git {field} asset does not match the signed manifest")
 elif any(os.path.lexists(path) for path in git_asset_paths.values()):
     sys.exit("error: bundle has managed Git assets but its manifest omits them")
+openssh_asset_paths = {
+    "artifact": os.environ["VAPOR_RELEASE_OPENSSH_ARTIFACT_PATH"],
+    "source": os.environ["VAPOR_RELEASE_OPENSSH_SOURCE_PATH"],
+    "notices": os.environ["VAPOR_RELEASE_OPENSSH_NOTICES_PATH"],
+}
+if schema == 3:
+    if not isinstance(managed_openssh, dict) or set(managed_openssh) != {"version", "platform", "artifact", "source", "notices"}:
+        sys.exit("error: schema-3 manifest must contain the complete managed OpenSSH record")
+    if not isinstance(managed_openssh.get("version"), str) or not segment.fullmatch(managed_openssh["version"]):
+        sys.exit("error: managed OpenSSH version label is invalid")
+    if managed_openssh.get("platform") != platform:
+        sys.exit("error: managed OpenSSH platform does not match the release platform")
+    expected_files = {"artifact": "openssh.tar.gz", "source": "openssh-source.tar.gz", "notices": "openssh-notices.tar.gz"}
+    maximums = {"artifact": 512 * 1024**2, "source": 128 * 1024**2, "notices": 8 * 1024**2}
+    for field, file_name in expected_files.items():
+        record = managed_openssh.get(field)
+        if not isinstance(record, dict) or set(record) != {"url", "size", "sha256"}:
+            sys.exit(f"error: managed OpenSSH {field} record is invalid")
+        expected_url = f"https://vapor.ghf-studios.site/api/updates/v1/vapor/releases/{version}/{platform}/{file_name}"
+        if record.get("url") != expected_url:
+            sys.exit(f"error: managed OpenSSH {field} URL is not canonical")
+        if type(record.get("size")) is not int or record["size"] <= 0 or record["size"] > maximums[field]:
+            sys.exit(f"error: managed OpenSSH {field} size is invalid")
+        if not isinstance(record.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", record["sha256"]):
+            sys.exit(f"error: managed OpenSSH {field} digest is invalid")
+        digest = hashlib.sha256()
+        size = 0
+        with open(openssh_asset_paths[field], "rb") as asset_file:
+            for block in iter(lambda: asset_file.read(1024 * 1024), b""):
+                size += len(block)
+                if size > maximums[field]:
+                    sys.exit(f"error: managed OpenSSH {field} asset exceeds its size limit")
+                digest.update(block)
+        if size != record["size"] or digest.hexdigest() != record["sha256"]:
+            sys.exit(f"error: managed OpenSSH {field} asset does not match the signed manifest")
+elif managed_openssh is not None or any(os.path.lexists(path) for path in openssh_asset_paths.values()):
+    sys.exit("error: bundle has managed OpenSSH assets without a schema-3 OpenSSH manifest record")
 with open(signature_path, "rb") as signature_file:
     signature_hex = signature_file.read(257)
 if not re.fullmatch(rb"[0-9a-f]{128}", signature_hex):
@@ -360,6 +418,11 @@ if [ "$git_asset_count" -eq 3 ]; then
   install -m 0644 -- "$git_source_path" "$stage_directory/releases/$version/$platform.git-source.tar.gz"
   install -m 0644 -- "$git_notices_path" "$stage_directory/releases/$version/$platform.git-notices.tar.gz"
 fi
+if [ "$openssh_asset_count" -eq 3 ]; then
+  install -m 0644 -- "$openssh_artifact_path" "$stage_directory/releases/$version/$platform.openssh.tar.gz"
+  install -m 0644 -- "$openssh_source_path" "$stage_directory/releases/$version/$platform.openssh-source.tar.gz"
+  install -m 0644 -- "$openssh_notices_path" "$stage_directory/releases/$version/$platform.openssh-notices.tar.gz"
+fi
 
 release_stage="$stage_directory/releases/$version/$platform"
 mkdir -p -- "$release_stage"
@@ -372,6 +435,11 @@ if [ "$git_asset_count" -eq 3 ]; then
   mv -- "$stage_directory/releases/$version/$platform.git.tar.gz" "$release_stage/git.tar.gz"
   mv -- "$stage_directory/releases/$version/$platform.git-source.tar.gz" "$release_stage/git-source.tar.gz"
   mv -- "$stage_directory/releases/$version/$platform.git-notices.tar.gz" "$release_stage/git-notices.tar.gz"
+fi
+if [ "$openssh_asset_count" -eq 3 ]; then
+  mv -- "$stage_directory/releases/$version/$platform.openssh.tar.gz" "$release_stage/openssh.tar.gz"
+  mv -- "$stage_directory/releases/$version/$platform.openssh-source.tar.gz" "$release_stage/openssh-source.tar.gz"
+  mv -- "$stage_directory/releases/$version/$platform.openssh-notices.tar.gz" "$release_stage/openssh-notices.tar.gz"
 fi
 mv -T -- "$release_stage" "$final_release_directory"
 
