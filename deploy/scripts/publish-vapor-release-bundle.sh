@@ -181,7 +181,7 @@ except (UnicodeDecodeError, json.JSONDecodeError):
     sys.exit("error: manifest is not valid JSON")
 if not isinstance(manifest, dict):
     sys.exit("error: manifest root must be a JSON object")
-if set(manifest) != {
+base_fields = {
     "schema",
     "key_id",
     "version",
@@ -194,9 +194,9 @@ if set(manifest) != {
 }
 schema = manifest.get("schema")
 expected_fields = base_fields | ({"managed_git"} if schema == 2 or "managed_git" in manifest else set()) | ({"managed_openssh"} if schema == 3 else set())
-if schema not in (1, 2, 3) or set(manifest) != expected_fields:
+if set(manifest) != expected_fields:
     sys.exit("error: manifest fields do not match the supported release schema")
-if type(manifest.get("schema")) is not int or manifest["schema"] != 1:
+if type(schema) is not int or schema not in (1, 2, 3):
     sys.exit("error: unsupported manifest schema")
 if not isinstance(manifest.get("version"), str) or manifest["version"] != version:
     sys.exit("error: manifest schema/version does not match its bundle path")
