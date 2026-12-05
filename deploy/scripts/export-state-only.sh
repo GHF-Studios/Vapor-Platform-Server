@@ -75,7 +75,9 @@ python3 "${SCRIPT_DIR}/snapshot-state-databases.py" "${VAPOR_STATE_ROOT}" "${BUN
 copy_optional operations/deployed-sources.json
 copy_tree docs/current
 copy_tree docs/releases
-copy_tree updates/releases
+# Artifact releases and Build Cache snapshots are canonical on the mounted
+# Storage Box. Hourly state bundles intentionally exclude that bulk payload.
+# Full recovery also reattaches the same Storage Box instead of copying payloads.
 python3 "${SCRIPT_DIR}/validate-state-databases.py" "${BUNDLE_ROOT}/state"
 
 CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

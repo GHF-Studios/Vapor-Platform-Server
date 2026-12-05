@@ -1,0 +1,15 @@
+[Unit]
+Description=Vapor Artifact and Build Cache Storage Box
+Wants=network-online.target
+After=network-online.target
+Before=multi-user.target
+
+[Mount]
+What=//@STORAGE_HOST@/@STORAGE_SHARE@
+Where=/srv/vapor-storage
+Type=cifs
+Options=credentials=@CREDENTIALS@,seal,vers=3.1.1,soft,_netdev,uid=@VAPOR_UID@,gid=@VAPOR_GID@,forceuid,forcegid,file_mode=0660,dir_mode=0770,nosuid,nodev,noexec,cache=strict,actimeo=1
+TimeoutSec=30s
+
+[Install]
+WantedBy=multi-user.target

@@ -14,7 +14,7 @@ class RecoveryActivationOrderTests(unittest.TestCase):
         self.assertIn("restart_temporary_ssh_expiry", export)
         stop_services_at = export.index('for service in "${STATEFUL_SERVICES[@]}"; do')
         pause_at = export.index("\npause_temporary_ssh_expiry\n", stop_services_at)
-        copy_state_at = export.index('tar \\\n    --exclude=\'./build-cache/targets\'')
+        copy_state_at = export.index('tar \\\n    --exclude=\'./updates\'')
         restart_timers_at = export.index("restart_temporary_ssh_expiry", copy_state_at)
         archive_at = export.index('tar -C "${TMP_DIR}" -czf')
         self.assertLess(stop_services_at, pause_at)

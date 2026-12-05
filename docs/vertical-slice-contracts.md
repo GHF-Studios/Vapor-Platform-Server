@@ -159,8 +159,8 @@ They must not expose internal profile ids as operator-facing authority.
 /var/lib/vapor-server/identity       SQLite identity DB and session state
 /var/lib/vapor-server/diagnostics    uploaded diagnostics and indexes
 /var/lib/vapor-server/registry       provider, repository, ecosystem, and source-topology metadata; typed content catalog not implemented
-/var/lib/vapor-server/updates        immutable application releases
-/var/lib/vapor-server/build-cache   current target snapshots and candidate staging
+/srv/vapor-storage/artifact         immutable application releases
+/srv/vapor-storage/build-cache      current target snapshots and candidate staging
 /var/lib/vapor-server/operations     latest deploy/restore status pointer
 /etc/vapor-server                    server-local env/secrets; included only in the new, intentionally unencrypted recovery-bundle design
 ```

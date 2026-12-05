@@ -18,7 +18,7 @@ checkout="${VAPOR_PLATFORM_CHECKOUT:-/opt/vapor-platform-server}"
 publisher="$checkout/deploy/scripts/publish-vapor-release-bundle.sh"
 public_key="${VAPOR_RELEASE_PUBLIC_KEY:-/etc/vapor-server/release-keys/vapor-release-2026-11-24.pem}"
 key_id=vapor-release-2026-11-24
-updates_root="${VAPOR_UPDATES_ROOT:-/var/lib/vapor-server/updates}"
+updates_root="${VAPOR_UPDATES_ROOT:-/srv/vapor-storage/artifact}"
 export VAPOR_UPDATES_ROOT="$updates_root"
 if [[ ! -f "$publisher" || -L "$publisher" || ! -f "$public_key" || -L "$public_key" ]]; then
   echo "error: deployed publisher or trusted release public key is unavailable" >&2

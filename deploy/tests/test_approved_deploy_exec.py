@@ -32,7 +32,11 @@ class ApprovedDeployExecTests(unittest.TestCase):
             environment = os.environ.copy()
             environment.pop("VAPOR_SERVER_MODE", None)
             environment.pop("VAPOR_APPROVED_DEPLOY_ID", None)
-            environment.update({"VAPOR_CONFIG_DIR": str(config), "LIB_SCRIPT": str(LIB_SCRIPT)})
+            environment.update({
+                "VAPOR_CONFIG_DIR": str(config),
+                "VAPOR_STORAGE_CREDENTIALS": "/etc/vapor-server/storage-box.credentials",
+                "LIB_SCRIPT": str(LIB_SCRIPT),
+            })
             if request_mode is not None:
                 environment["VAPOR_SERVER_MODE"] = request_mode
             if approved:

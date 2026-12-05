@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib.sh
+source "${SCRIPT_DIR}/lib.sh"
+
 usage() {
   cat >&2 <<'EOF'
 Usage:
@@ -19,7 +23,18 @@ fi
 bundle_input="$1"
 public_key_input="$2"
 expected_key_id="$3"
-updates_root_input="${VAPOR_UPDATES_ROOT:-/var/lib/vapor-server/updates}"
+updates_root_input="${VAPOR_UPDATES_ROOT}"
+require_vapor_storage_root "${updates_root_input}" artifact
+if ! command -v flock >/dev/null 2>&1; then
+  echo "error: flock is required to serialize Artifact publication" >&2
+  exit 1
+fi
+artifact_lock="${VAPOR_ARTIFACT_STORAGE_LOCK:-/run/vapor-artifact-storage.lock}"
+exec 8>"${artifact_lock}"
+if ! flock -n 8; then
+  echo "error: Artifact storage is being exported, restored, or migrated; retry publication" >&2
+  exit 1
+fi
 public_origin="${VAPOR_RELEASE_PUBLIC_ORIGIN:-https://vapor.ghf-studios.site}"
 if [ "$public_origin" != "https://vapor.ghf-studios.site" ]; then
   echo "error: client trust currently accepts only https://vapor.ghf-studios.site" >&2

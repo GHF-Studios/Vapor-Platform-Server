@@ -211,7 +211,7 @@ Current state ownership:
 /var/lib/vapor-server/identity       identity SQLite DB and sessions
 /var/lib/vapor-server/diagnostics    diagnostics runs and indexes
 /var/lib/vapor-server/registry       Registry catalog metadata
-/var/lib/vapor-server/updates        immutable Artifact releases
+/srv/vapor-storage/artifact         immutable Artifact releases
 /var/lib/vapor-server/operations     latest root deploy/restore status pointer
 /etc/vapor-server                    server-local env/secrets; included only in the new, intentionally unencrypted recovery-bundle design
 ```

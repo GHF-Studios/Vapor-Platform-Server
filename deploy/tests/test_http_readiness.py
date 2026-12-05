@@ -43,6 +43,7 @@ journalctl() { printf 'journalctl %s\\n' "$*" >> "$READINESS_DIAGNOSTICS"; }
             {
                 "BASH_ENV": posix_path(bash_env),
                 "VAPOR_CONFIG_DIR": str(root / "no-config"),
+                "VAPOR_STORAGE_CREDENTIALS": "/etc/vapor-server/storage-box.credentials",
                 "VAPOR_HEALTH_CHECK_ATTEMPTS": str(attempts),
                 "VAPOR_HEALTH_CHECK_INTERVAL_SECONDS": "0",
                 "READINESS_CALLS": str(calls),

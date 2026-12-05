@@ -72,6 +72,7 @@ class AtlasPublicationTests(unittest.TestCase):
                     "VAPOR_DEPLOY_ROOT": str(deploy_root),
                     "VAPOR_ATLAS_WEB_ROOT": str(web_root),
                     "VAPOR_CONFIG_DIR": str(root / "no-config"),
+                    "VAPOR_STORAGE_CREDENTIALS": "/etc/vapor-server/storage-box.credentials",
                     "ATLAS_TEST_CALLS": str(calls),
                     "ATLAS_TEST_REVISION": "a" * 40,
                 }

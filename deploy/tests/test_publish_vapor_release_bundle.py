@@ -75,9 +75,33 @@ class PublishVaporReleaseBundleTests(unittest.TestCase):
             )
             (release / "manifest.json.sig").write_text(signature_raw.read_bytes().hex(), encoding="ascii")
 
-            updates = root / "updates"
+            storage_mount = root / "storage"
+            artifact_root = storage_mount / "artifact"
+            artifact_root.mkdir(parents=True)
+            config_dir = root / "config"
+            config_dir.mkdir()
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            mountpoint = fake_bin / "mountpoint"
+            mountpoint.write_text("#!/bin/sh\n[ \"$1\" = -q ] && [ \"$2\" = \"${VAPOR_STORAGE_MOUNT}\" ]\n", encoding="utf-8")
+            mountpoint.chmod(0o755)
+            findmnt = fake_bin / "findmnt"
+            findmnt.write_text(
+                "#!/bin/sh\nprintf '%s\\n' 'cifs //u736941.your-storagebox.de/backup'\n",
+                encoding="utf-8",
+            )
+            findmnt.chmod(0o755)
             environment = os.environ.copy()
-            environment["VAPOR_UPDATES_ROOT"] = str(updates)
+            environment.update(
+                {
+                    "PATH": f"{fake_bin}:{environment['PATH']}",
+                    "VAPOR_CONFIG_DIR": str(config_dir),
+                    "VAPOR_STORAGE_CREDENTIALS": "/etc/vapor-server/storage-box.credentials",
+                    "VAPOR_STORAGE_MOUNT": str(storage_mount),
+                    "VAPOR_UPDATES_ROOT": str(artifact_root),
+                    "VAPOR_ARTIFACT_STORAGE_LOCK": str(root / "artifact.lock"),
+                }
+            )
             result = subprocess.run(
                 ["bash", str(PUBLISHER), str(bundle), str(public_key), "test-release-key"],
                 capture_output=True,
@@ -87,9 +111,9 @@ class PublishVaporReleaseBundleTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual((updates / "channels/stable/windows-x86_64.version").read_text().strip(), VERSION)
+            self.assertEqual((artifact_root / "channels/stable/windows-x86_64.version").read_text().strip(), VERSION)
             for name in payloads:
-                self.assertEqual((updates / "releases" / VERSION / PLATFORM / name).read_bytes(), payloads[name])
+                self.assertEqual((artifact_root / "releases" / VERSION / PLATFORM / name).read_bytes(), payloads[name])
 
 
 if __name__ == "__main__":

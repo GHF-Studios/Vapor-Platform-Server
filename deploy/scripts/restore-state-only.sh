@@ -25,8 +25,10 @@ python3 "${SCRIPT_DIR}/recovery_bundle_metadata.py" --check-archive-checksum "${
 python3 "${SCRIPT_DIR}/state-bundle-validate.py" "${BUNDLE}"
 
 STATE_ROOT="${VAPOR_STATE_ROOT:-/var/lib/vapor-server}"
+ARTIFACT_ROOT="${VAPOR_UPDATES_ROOT}"
 BACKUP_ROOT="${VAPOR_BACKUP_ROOT:-/var/backups/vapor-server}"
 [[ "${STATE_ROOT}" = /* && "${BACKUP_ROOT}" = /* ]] || { echo "error: state and backup roots must be absolute" >&2; exit 1; }
+require_vapor_storage_root "${ARTIFACT_ROOT}" artifact
 [ -d "${STATE_ROOT}" ] && [ ! -L "${STATE_ROOT}" ] || { echo "error: configured Vapor state root is not a real directory" >&2; exit 1; }
 [ -d "${VAPOR_CONFIG_DIR}" ] && [ ! -L "${VAPOR_CONFIG_DIR}" ] && \
   [ -f "${VAPOR_CONFIG_DIR}/platform.env" ] && [ ! -L "${VAPOR_CONFIG_DIR}/platform.env" ] && \
@@ -60,14 +62,33 @@ fi
 if ! command -v flock >/dev/null 2>&1; then echo "error: flock is required for state restore locking" >&2; exit 1; fi
 exec 9>/run/vapor-server-deploy.lock
 if ! flock -n 9; then echo "error: Vapor deploy/state lock is already held; retry restore later" >&2; exit 1; fi
+exec 8>/run/vapor-artifact-storage.lock
+if ! flock -n 8; then echo "error: Artifact publication, export, or migration is active; retry restore later" >&2; exit 1; fi
 
 install_dir root root 0700 "${BACKUP_ROOT}"
 TMP_DIR="$(mktemp -d "${BACKUP_ROOT}/.state-only-restore.XXXXXX")"
 PRE_RESTORE="${BACKUP_ROOT}/pre-state-only-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+ARTIFACT_PRE_RESTORE="${VAPOR_STORAGE_MOUNT}/.vapor-pre-state-only-restore-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 install_dir root root 0700 "${PRE_RESTORE}"
 tar -xzf "${BUNDLE}" -C "${TMP_DIR}"
 BUNDLE_STATE="${TMP_DIR}/vapor-platform-recovery/state"
 python3 "${SCRIPT_DIR}/validate-state-databases.py" "${BUNDLE_STATE}"
+
+state_target_path() {
+  case "$1" in
+    updates/releases) printf '%s/releases' "${ARTIFACT_ROOT}" ;;
+    updates/channels) printf '%s/channels' "${ARTIFACT_ROOT}" ;;
+    *) printf '%s/%s' "${STATE_ROOT}" "$1" ;;
+  esac
+}
+
+pre_restore_path() {
+  case "$1" in
+    updates/releases|updates/channels) printf '%s/%s' "${ARTIFACT_PRE_RESTORE}" "$1" ;;
+    *) printf '%s/state/%s' "${PRE_RESTORE}" "$1" ;;
+  esac
+}
+
 if [ "${FRESH_HOST}" = true ]; then
   python3 "${SCRIPT_DIR}/reconcile-fresh-host-ssh.py" "${BUNDLE_STATE}/platform/platform.sqlite3"
 fi
@@ -93,8 +114,8 @@ restore_previous() {
   set +e
   for ((index=${#REPLACED_PATHS[@]}-1; index>=0; index--)); do
     relative="${REPLACED_PATHS[index]}"
-    target="${STATE_ROOT}/${relative}"
-    source="${PRE_RESTORE}/state/${relative}"
+    target="$(state_target_path "${relative}")"
+    source="$(pre_restore_path "${relative}")"
     if [ -e "${source}" ] || [ -L "${source}" ]; then
       if ! rm -rf -- "${target}" \
         || ! mkdir -p -- "$(dirname -- "${target}")" \
@@ -123,7 +144,7 @@ restore_previous() {
   done
   set -e
   if [ "${ROLLBACK_FAILED}" = true ]; then
-    echo "state-only-restore: rollback incomplete; preserved pre-restore state at ${PRE_RESTORE}" >&2
+    echo "state-only-restore: rollback incomplete; preserved pre-restore state at ${PRE_RESTORE} and ${ARTIFACT_PRE_RESTORE}" >&2
     return 1
   fi
 }
@@ -162,11 +183,11 @@ cleanup() {
   restart_temporary_ssh_expiry || status=1
   rm -rf -- "${TMP_DIR}"
   if [ "${status}" -eq 0 ]; then
-    echo "state-only-restore: completed; pre-restore state retained at ${PRE_RESTORE}"
+    echo "state-only-restore: completed; pre-restore state retained at ${PRE_RESTORE} and ${ARTIFACT_PRE_RESTORE}"
   elif [ "${ROLLBACK_FAILED}" = true ]; then
-    echo "state-only-restore: failed and rollback incomplete; inspect ${PRE_RESTORE}" >&2
+    echo "state-only-restore: failed and rollback incomplete; inspect ${PRE_RESTORE} and ${ARTIFACT_PRE_RESTORE}" >&2
   else
-    echo "state-only-restore: failed; previous state restored where available at ${PRE_RESTORE}" >&2
+    echo "state-only-restore: failed; previous state restored where available at ${PRE_RESTORE} and ${ARTIFACT_PRE_RESTORE}" >&2
   fi
   exit "${status}"
 }
@@ -178,7 +199,8 @@ REPLACE_PATHS=(
   identity/identity.sqlite3 identity/identity.sqlite3-wal identity/identity.sqlite3-shm
   platform/platform.sqlite3 platform/platform.sqlite3-wal platform/platform.sqlite3-shm
   registry/registry.sqlite3 registry/registry.sqlite3-wal registry/registry.sqlite3-shm
-  docs/current docs/releases updates/releases operations/deployed-sources.json operations/latest.json
+  docs/current docs/releases updates/releases updates/channels
+  operations/deployed-sources.json operations/latest.json
 )
 for relative in "${REPLACE_PATHS[@]}"; do
   source="${BUNDLE_STATE}/${relative}"
@@ -187,13 +209,22 @@ for relative in "${REPLACE_PATHS[@]}"; do
       ;;
     *) [ -e "${source}" ] || continue ;;
   esac
-  path="${STATE_ROOT}/${relative}"
-  parent="${STATE_ROOT}"
-  IFS='/' read -r -a components <<< "${relative}"
-  for ((i=0; i<${#components[@]}-1; i++)); do
-    parent="${parent}/${components[i]}"
-    [ ! -L "${parent}" ] || { echo "error: state path contains a symlink: ${relative}" >&2; exit 1; }
-  done
+  path="$(state_target_path "${relative}")"
+  case "${relative}" in
+    updates/releases|updates/channels)
+      [ ! -L "${ARTIFACT_ROOT}" ] && [ ! -L "${path}" ] || {
+        echo "error: Artifact storage path contains a symlink: ${relative}" >&2; exit 1;
+      }
+      ;;
+    *)
+      parent="${STATE_ROOT}"
+      IFS='/' read -r -a components <<< "${relative}"
+      for ((i=0; i<${#components[@]}-1; i++)); do
+        parent="${parent}/${components[i]}"
+        [ ! -L "${parent}" ] || { echo "error: state path contains a symlink: ${relative}" >&2; exit 1; }
+      done
+      ;;
+  esac
 done
 
 for service in "${SERVICES[@]}"; do
@@ -209,7 +240,8 @@ MUTATION_STARTED=true
 # able to restore every path already touched.
 for relative in "${REPLACE_PATHS[@]}"; do
   source="${BUNDLE_STATE}/${relative}"
-  target="${STATE_ROOT}/${relative}"
+  target="$(state_target_path "${relative}")"
+  backup="$(pre_restore_path "${relative}")"
   case "${relative}" in
     identity/identity.sqlite3-wal|identity/identity.sqlite3-shm|platform/platform.sqlite3-wal|platform/platform.sqlite3-shm|registry/registry.sqlite3-wal|registry/registry.sqlite3-shm|operations/latest.json)
       ;;
@@ -218,17 +250,21 @@ for relative in "${REPLACE_PATHS[@]}"; do
   REPLACED_PATHS+=("${relative}")
   if [ -e "${target}" ] || [ -L "${target}" ]; then
     PREEXISTING_PATHS+=("${relative}")
-    mkdir -p -- "${PRE_RESTORE}/state/$(dirname -- "${relative}")"
-    mv -- "${target}" "${PRE_RESTORE}/state/${relative}"
+    mkdir -p -- "$(dirname -- "${backup}")"
+    mv -- "${target}" "${backup}"
   fi
   rm -rf -- "${target}"
   if [ -e "${source}" ] || [ -L "${source}" ]; then
     mkdir -p -- "$(dirname -- "${target}")"
-    cp -a -- "${source}" "${target}"
+    if [[ "${relative}" == updates/* ]]; then
+      cp -R -- "${source}" "${target}"
+    else
+      cp -a -- "${source}" "${target}"
+    fi
   fi
 done
 
-for path in identity platform registry docs updates operations; do
+for path in identity platform registry docs operations; do
   if [ -e "${STATE_ROOT}/${path}" ]; then
     chown -R "${VAPOR_USER}:${VAPOR_GROUP}" "${STATE_ROOT}/${path}"
   fi
