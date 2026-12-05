@@ -31,7 +31,8 @@ chmod 0700 "$stage"
 cleanup() { rm -rf -- "$stage"; }
 trap cleanup EXIT
 
-python3 - "$stage" "$platform" <<'PY'
+validator="$stage/validate-bundle.py"
+cat > "$validator" <<'PY'
 import os
 import re
 import sys
@@ -91,7 +92,15 @@ with archive:
             if version is not None and version != parts[1]:
                 sys.exit("error: bundle contains more than one release version")
             version = parts[1]
-            if parts[3] not in {"manifest.json", "manifest.json.sig", "vapor.tar.gz", expected_setup}:
+            if parts[3] not in {
+                "manifest.json",
+                "manifest.json.sig",
+                "vapor.tar.gz",
+                expected_setup,
+                "openssh.tar.gz",
+                "openssh-source.tar.gz",
+                "openssh-notices.tar.gz",
+            }:
                 sys.exit(f"error: bundle contains an unexpected release file: {normalized}")
             destination = root / normalized
         else:
@@ -105,6 +114,12 @@ with archive:
             max_file = 256
         elif normalized.endswith("vapor-setup") or normalized.endswith("vapor-setup.exe"):
             max_file = 256 * 1024 * 1024
+        elif normalized.endswith("/openssh.tar.gz"):
+            max_file = 512 * 1024 * 1024
+        elif normalized.endswith("/openssh-source.tar.gz"):
+            max_file = 128 * 1024 * 1024
+        elif normalized.endswith("/openssh-notices.tar.gz"):
+            max_file = 8 * 1024 * 1024
         if member.size < 0 or member.size > max_file:
             sys.exit(f"error: bundle file size is outside policy: {normalized}")
         total += member.size
@@ -127,6 +142,15 @@ with archive:
 
 if version is None:
     sys.exit("error: release bundle contains no platform archive")
+release_prefix = f"releases/{version}/{platform}/"
+openssh_assets = {
+    release_prefix + "openssh.tar.gz",
+    release_prefix + "openssh-source.tar.gz",
+    release_prefix + "openssh-notices.tar.gz",
+}
+present_openssh_assets = files & openssh_assets
+if present_openssh_assets and present_openssh_assets != openssh_assets:
+    sys.exit("error: managed OpenSSH asset trio is incomplete")
 expected = {
     f"channels/stable/{platform}.version",
     f"releases/{version}/{platform}/manifest.json",
@@ -134,6 +158,7 @@ expected = {
     f"releases/{version}/{platform}/vapor.tar.gz",
     f"releases/{version}/{platform}/{expected_setup}",
 }
+expected.update(present_openssh_assets)
 if files != expected:
     sys.exit(f"error: bundle file set is incomplete or unexpected: {sorted(files ^ expected)}")
 expected_directories = {
@@ -150,4 +175,5 @@ if pointer != version:
     sys.exit("error: stable pointer does not match the immutable release version")
 PY
 
+python3 "$validator" "$stage" "$platform"
 bash "$publisher" "$stage" "$public_key" "$key_id"
