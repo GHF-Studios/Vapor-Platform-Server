@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="VcsDirectoryMappings">
+    <mapping directory="" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/Atlas" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/Vapor-Artifact-Server" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/Vapor-Build-Cache-Server" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/Vapor-Diagnostics-Server" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/Vapor-Docs-Server" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/Vapor-Homepage-Server" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/Vapor-Identity-Server" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/Vapor-Registry-Server" vcs="Git" />
+  </component>
+</project>
