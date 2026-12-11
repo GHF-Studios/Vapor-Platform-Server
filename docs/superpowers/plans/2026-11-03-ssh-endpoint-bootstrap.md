@@ -1,5 +1,10 @@
 # Temporary SSH endpoint bootstrap plan
 
+> **Historical status (2026-12-12):** The one-time VPS bootstrap was completed
+> and SSH access was subsequently used. Its pinned payload is obsolete and was
+> removed from `dev` in commit `480c163`; the phase and handoff details below
+> preserve the original procedure and are not current operator instructions.
+
 **Goal:** Make the browser-authorized CLI SSH request endpoint available on the
 live VPS, then let the owner approve one requester-originated SSH request.
 
