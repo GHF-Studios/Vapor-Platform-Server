@@ -15,7 +15,11 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 class StateOnlyRestoreRollbackTests(unittest.TestCase):
     def test_failed_preserve_move_does_not_delete_the_original_live_path(self) -> None:
         restore = (REPO_ROOT / "deploy/scripts/restore-state-only.sh").read_text()
+        state_target = re.search(r"(?ms)^state_target_path\(\) \{\n.*?^\}", restore)
+        pre_restore_resolver = re.search(r"(?ms)^pre_restore_path\(\) \{\n.*?^\}", restore)
         match = re.search(r"(?ms)^restore_previous\(\) \{\n.*?^\}", restore)
+        self.assertIsNotNone(state_target, "restore script must expose its live-path resolver")
+        self.assertIsNotNone(pre_restore_resolver, "restore script must expose its backup-path resolver")
         self.assertIsNotNone(match, "restore script must expose its rollback function")
 
         with tempfile.TemporaryDirectory() as temporary:
@@ -49,6 +53,8 @@ class StateOnlyRestoreRollbackTests(unittest.TestCase):
             target_shell = shell_path(target)
             script = "\n".join(
                 [
+                    state_target.group(0),
+                    pre_restore_resolver.group(0),
                     match.group(0),
                     f"STATE_ROOT={state_shell!r}",
                     f"PRE_RESTORE={pre_restore_shell!r}",
