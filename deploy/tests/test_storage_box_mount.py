@@ -8,6 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@unittest.skipUnless(os.name == "posix", "Storage Box mounts use Linux CIFS and systemd")
 class StorageBoxMountContractTests(unittest.TestCase):
     def test_mount_is_private_encrypted_and_returns_errors_on_disconnect(self):
         unit = (ROOT / "deploy/systemd/srv-vapor-storage.mount.in").read_text()

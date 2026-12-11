@@ -13,7 +13,10 @@ PUBLISHER = REPOSITORY / "deploy/scripts/publish-vapor-release-pair.sh"
 VERSION = "0.5.0-pre-alpha-0.1.6"
 
 
-@unittest.skipUnless(shutil.which("openssl"), "OpenSSL is required for release signature tests")
+@unittest.skipUnless(
+    os.name == "posix" and shutil.which("openssl"),
+    "the release publisher is a POSIX shell entrypoint and requires OpenSSL",
+)
 class PublishVaporReleasePairTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="vapor-release-pair-test-")
