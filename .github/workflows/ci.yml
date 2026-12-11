@@ -303,49 +303,35 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Signed Vapor bootstrap verification failed' }
 
           $setup = Join-Path $env:RUNNER_TEMP 'vapor-setup.exe'
-          $installedRootFile = Join-Path $env:RUNNER_TEMP 'vapor-installed-root.txt'
-          & $setup install --channel stable --print-root-file $installedRootFile
-          if ($LASTEXITCODE -ne 0) { throw 'Vapor setup installation failed' }
+          $installOutput = & $setup install --channel stable 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            $installOutput | Write-Error
+            throw 'Vapor setup installation failed'
+          }
+          $installOutput | Write-Output
           $bootstrapVersion = (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'vapor-bootstrap-version.txt') -Raw).Trim()
-          $vaporHomeCandidates = [System.Collections.Generic.List[string]]::new()
-          if ((Test-Path -LiteralPath $installedRootFile -PathType Leaf) -and (Get-Item -LiteralPath $installedRootFile).Length -gt 0) {
-            $vaporHomeCandidates.Add((Get-Content -LiteralPath $installedRootFile -Raw).Trim())
-          }
-          # Stable setup versions in the feed predate --print-root-file and
-          # have used more than one per-user root and Windows target triple.
-          # Probe only versioned release folders; don't recurse through source
-          # checkouts, tools, or caches.
-          $vaporHomeCandidates = [System.Collections.Generic.List[string]]::new()
-          if ((Test-Path -LiteralPath $installedRootFile -PathType Leaf) -and (Get-Item -LiteralPath $installedRootFile).Length -gt 0) {
-            $vaporHomeCandidates.Add((Get-Content -LiteralPath $installedRootFile -Raw).Trim())
-          }
-          $vaporHomeCandidates.Add((Join-Path $env:LOCALAPPDATA "Vapor\apps\vapor\releases\$bootstrapVersion"))
-          $vaporHomeCandidates.Add((Join-Path $env:LOCALAPPDATA "GHF Studios\Vapor\apps\vapor\releases\$bootstrapVersion"))
-          $vaporHomeCandidates.Add((Join-Path $env:LOCALAPPDATA "Programs\Vapor\apps\vapor\releases\$bootstrapVersion"))
-          $vaporHomeCandidates.Add((Join-Path $HOME "Vapor\user-data\apps\vapor\releases\$bootstrapVersion"))
-          $vaporHomeCandidates.Add((Join-Path $HOME ".local\share\vapor\apps\vapor\releases\$bootstrapVersion"))
-          $vaporHomeCandidates = @($vaporHomeCandidates | Select-Object -Unique)
-          $vaporHome = ''
+          # The bootstrap prints the canonical release root. Parse that rather
+          # than guessing per-user install paths; older stable setup builds may
+          # not implement --print-root-file.
+          $rootPattern = "^Vapor $([regex]::Escape($bootstrapVersion)) is active from (.+) \(stable / windows-x86_64\)\.?$"
+          $rootMatch = [regex]::Match(($installOutput -join "`n"), $rootPattern, [System.Text.RegularExpressions.RegexOptions]::Multiline)
+          if (-not $rootMatch.Success) { throw 'Vapor setup did not report its verified stable release root' }
+          $vaporHome = $rootMatch.Groups[1].Value.Trim()
+          if (-not (Test-Path -LiteralPath $vaporHome -PathType Container)) { throw "Reported Vapor release root does not exist: $vaporHome" }
+          $bootstrapRoot = $vaporHome
           $targetBin = ''
           $installer = ''
-          foreach ($candidate in $vaporHomeCandidates) {
-            if ((Split-Path -Leaf $candidate) -ne $bootstrapVersion) { continue }
-            $binRoot = Join-Path $candidate 'bin'
-            if (-not (Test-Path -LiteralPath $binRoot -PathType Container)) { continue }
-            foreach ($targetDirectory in (Get-ChildItem -LiteralPath $binRoot -Directory -ErrorAction SilentlyContinue)) {
-              $candidateInstaller = Join-Path $targetDirectory.FullName 'vapor-installer.exe'
-              if (Test-Path -LiteralPath $candidateInstaller -PathType Leaf) {
-                $installer = $candidateInstaller
-                $targetBin = $targetDirectory.FullName
-                $vaporHome = $candidate
-                break
-              }
-            }
-            if (-not [string]::IsNullOrWhiteSpace($vaporHome)) {
+          $binRoot = Join-Path $vaporHome 'bin'
+          if (-not (Test-Path -LiteralPath $binRoot -PathType Container)) { throw "Vapor release is missing its bin directory: $binRoot" }
+          foreach ($targetDirectory in (Get-ChildItem -LiteralPath $binRoot -Directory -ErrorAction SilentlyContinue)) {
+            $candidateInstaller = Join-Path $targetDirectory.FullName 'vapor-installer.exe'
+            if (Test-Path -LiteralPath $candidateInstaller -PathType Leaf) {
+              $installer = $candidateInstaller
+              $targetBin = $targetDirectory.FullName
               break
             }
           }
-          if ([string]::IsNullOrWhiteSpace($vaporHome)) { throw "Vapor setup did not install release $bootstrapVersion under any supported per-user location. Searched: $($vaporHomeCandidates -join ', ')" }
+          if ([string]::IsNullOrWhiteSpace($installer)) { throw "Vapor release $bootstrapVersion contains no target folder with vapor-installer.exe under $binRoot" }
           "VAPOR_HOME=$vaporHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "VAPOR_PLATFORM_SOURCE=$HOME\Vapor\sources\Vapor-Platform-Server" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $targetBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
