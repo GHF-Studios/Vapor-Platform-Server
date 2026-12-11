@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class StorageBoxMountContractTests(unittest.TestCase):
     def test_mount_is_private_encrypted_and_returns_errors_on_disconnect(self):
-        unit = (ROOT / "deploy/systemd/srv-vapor\\x2dstorage.mount.in").read_text()
+        unit = (ROOT / "deploy/systemd/srv-vapor-storage.mount.in").read_text()
         self.assertIn("What=//@STORAGE_HOST@/@STORAGE_SHARE@", unit)
         self.assertIn("Where=/srv/vapor-storage", unit)
         self.assertIn("Type=cifs", unit)
