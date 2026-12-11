@@ -30,10 +30,12 @@ if ! command -v flock >/dev/null 2>&1; then
   exit 1
 fi
 artifact_lock="${VAPOR_ARTIFACT_STORAGE_LOCK:-/run/vapor-artifact-storage.lock}"
-exec 8>"${artifact_lock}"
-if ! flock -n 8; then
-  echo "error: Artifact storage is being exported, restored, or migrated; retry publication" >&2
-  exit 1
+if [ "${VAPOR_ARTIFACT_STORAGE_LOCK_HELD:-0}" != "1" ]; then
+  exec 8>"${artifact_lock}"
+  if ! flock -n 8; then
+    echo "error: Artifact storage is being exported, restored, or migrated; retry publication" >&2
+    exit 1
+  fi
 fi
 public_origin="${VAPOR_RELEASE_PUBLIC_ORIGIN:-https://vapor.ghf-studios.site}"
 if [ "$public_origin" != "https://vapor.ghf-studios.site" ]; then
@@ -329,51 +331,98 @@ openssl pkeyutl -verify -pubin -inkey "$public_key_path" -rawin \
   -in "$manifest_path" -sigfile "$signature_raw" >/dev/null
 
 final_release_directory="$updates_root/releases/$version/$platform"
+reuse_existing_release=0
 if [ -e "$final_release_directory" ]; then
-  echo "error: immutable release already exists: $final_release_directory" >&2
+  if [ "${VAPOR_RELEASE_ALLOW_IDENTICAL_EXISTING:-0}" != "1" ]; then
+    echo "error: immutable release already exists: $final_release_directory" >&2
+    exit 1
+  fi
+  python3 - "$release_directory" "$final_release_directory" <<'PY'
+import filecmp
+import os
+import sys
+
+source, existing = sys.argv[1:]
+def files(root):
+    result = set()
+    for current, dirs, names in os.walk(root, followlinks=False):
+        if os.path.islink(current):
+            raise SystemExit(1)
+        for name in dirs:
+            if os.path.islink(os.path.join(current, name)):
+                raise SystemExit(1)
+        for name in names:
+            path = os.path.join(current, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                raise SystemExit(1)
+            result.add(os.path.relpath(path, root))
+    return result
+
+try:
+    source_files = files(source)
+    existing_files = files(existing)
+except OSError:
+    raise SystemExit("error: existing immutable release cannot be inspected")
+if source_files != existing_files or not all(
+    filecmp.cmp(os.path.join(source, name), os.path.join(existing, name), shallow=False)
+    for name in source_files
+):
+    raise SystemExit("error: existing immutable release differs from the signed candidate")
+PY
+  reuse_existing_release=1
+fi
+
+if [ "$channel" = stable ] \
+  && [ -f "$updates_root/channels/stable/active.version" ] \
+  && [ "${VAPOR_RELEASE_SKIP_CHANNEL_POINTER:-0}" != "1" ]; then
+  echo "error: stable releases must be promoted as a verified Linux/Windows pair" >&2
   exit 1
 fi
 
-mkdir -p -- "$updates_root/releases" "$updates_root/channels"
-assert_managed_directory "$updates_root/releases"
-assert_managed_directory "$updates_root/channels"
-mkdir -p -- "$updates_root/releases/$version" "$updates_root/channels/$channel"
-assert_managed_directory "$updates_root/releases/$version"
-assert_managed_directory "$updates_root/channels/$channel"
-chmod 0755 "$updates_root/releases" "$updates_root/releases/$version" \
-  "$updates_root/channels" "$updates_root/channels/$channel"
-stage_directory="$(mktemp -d "$updates_root/.incoming.XXXXXX")"
-mkdir -p -- "$stage_directory/releases/$version"
-install -m 0644 -- "$manifest_path" "$stage_directory/releases/$version/$platform.manifest.json"
-install -m 0644 -- "$signature_path" "$stage_directory/releases/$version/$platform.manifest.json.sig"
-install -m 0644 -- "$archive_path" "$stage_directory/releases/$version/$platform.vapor.tar.gz"
-install -m 0644 -- "$setup_path" "$stage_directory/releases/$version/$platform.$setup_name"
-if [ "$openssh_asset_count" -eq 3 ]; then
-  install -m 0644 -- "$openssh_artifact_path" "$stage_directory/releases/$version/$platform.openssh.tar.gz"
-  install -m 0644 -- "$openssh_source_path" "$stage_directory/releases/$version/$platform.openssh-source.tar.gz"
-  install -m 0644 -- "$openssh_notices_path" "$stage_directory/releases/$version/$platform.openssh-notices.tar.gz"
+if [ "$reuse_existing_release" -eq 0 ]; then
+  mkdir -p -- "$updates_root/releases" "$updates_root/channels"
+  assert_managed_directory "$updates_root/releases"
+  assert_managed_directory "$updates_root/channels"
+  mkdir -p -- "$updates_root/releases/$version" "$updates_root/channels/$channel"
+  assert_managed_directory "$updates_root/releases/$version"
+  assert_managed_directory "$updates_root/channels/$channel"
+  chmod 0755 "$updates_root/releases" "$updates_root/releases/$version" \
+    "$updates_root/channels" "$updates_root/channels/$channel"
+  stage_directory="$(mktemp -d "$updates_root/.incoming.XXXXXX")"
+  mkdir -p -- "$stage_directory/releases/$version"
+  install -m 0644 -- "$manifest_path" "$stage_directory/releases/$version/$platform.manifest.json"
+  install -m 0644 -- "$signature_path" "$stage_directory/releases/$version/$platform.manifest.json.sig"
+  install -m 0644 -- "$archive_path" "$stage_directory/releases/$version/$platform.vapor.tar.gz"
+  install -m 0644 -- "$setup_path" "$stage_directory/releases/$version/$platform.$setup_name"
+  if [ "$openssh_asset_count" -eq 3 ]; then
+    install -m 0644 -- "$openssh_artifact_path" "$stage_directory/releases/$version/$platform.openssh.tar.gz"
+    install -m 0644 -- "$openssh_source_path" "$stage_directory/releases/$version/$platform.openssh-source.tar.gz"
+    install -m 0644 -- "$openssh_notices_path" "$stage_directory/releases/$version/$platform.openssh-notices.tar.gz"
+  fi
+
+  release_stage="$stage_directory/releases/$version/$platform"
+  mkdir -p -- "$release_stage"
+  chmod 0755 "$release_stage"
+  mv -- "$stage_directory/releases/$version/$platform.manifest.json" "$release_stage/manifest.json"
+  mv -- "$stage_directory/releases/$version/$platform.manifest.json.sig" "$release_stage/manifest.json.sig"
+  mv -- "$stage_directory/releases/$version/$platform.vapor.tar.gz" "$release_stage/vapor.tar.gz"
+  mv -- "$stage_directory/releases/$version/$platform.$setup_name" "$release_stage/$setup_name"
+  if [ "$openssh_asset_count" -eq 3 ]; then
+    mv -- "$stage_directory/releases/$version/$platform.openssh.tar.gz" "$release_stage/openssh.tar.gz"
+    mv -- "$stage_directory/releases/$version/$platform.openssh-source.tar.gz" "$release_stage/openssh-source.tar.gz"
+    mv -- "$stage_directory/releases/$version/$platform.openssh-notices.tar.gz" "$release_stage/openssh-notices.tar.gz"
+  fi
+  mv -T -- "$release_stage" "$final_release_directory"
 fi
 
-release_stage="$stage_directory/releases/$version/$platform"
-mkdir -p -- "$release_stage"
-chmod 0755 "$release_stage"
-mv -- "$stage_directory/releases/$version/$platform.manifest.json" "$release_stage/manifest.json"
-mv -- "$stage_directory/releases/$version/$platform.manifest.json.sig" "$release_stage/manifest.json.sig"
-mv -- "$stage_directory/releases/$version/$platform.vapor.tar.gz" "$release_stage/vapor.tar.gz"
-mv -- "$stage_directory/releases/$version/$platform.$setup_name" "$release_stage/$setup_name"
-if [ "$openssh_asset_count" -eq 3 ]; then
-  mv -- "$stage_directory/releases/$version/$platform.openssh.tar.gz" "$release_stage/openssh.tar.gz"
-  mv -- "$stage_directory/releases/$version/$platform.openssh-source.tar.gz" "$release_stage/openssh-source.tar.gz"
-  mv -- "$stage_directory/releases/$version/$platform.openssh-notices.tar.gz" "$release_stage/openssh-notices.tar.gz"
+if [ "${VAPOR_RELEASE_SKIP_CHANNEL_POINTER:-0}" != "1" ]; then
+  pointer_directory="$updates_root/channels/$channel"
+  pointer_temp="$(mktemp "$pointer_directory/.${platform}.version.XXXXXX")"
+  printf '%s\n' "$version" > "$pointer_temp"
+  chmod 0644 "$pointer_temp"
+  mv -f -- "$pointer_temp" "$pointer_directory/$platform.version"
+  pointer_temp=""
 fi
-mv -T -- "$release_stage" "$final_release_directory"
-
-pointer_directory="$updates_root/channels/$channel"
-pointer_temp="$(mktemp "$pointer_directory/.${platform}.version.XXXXXX")"
-printf '%s\n' "$version" > "$pointer_temp"
-chmod 0644 "$pointer_temp"
-mv -f -- "$pointer_temp" "$pointer_directory/$platform.version"
-pointer_temp=""
 
 rm -rf -- "$stage_directory"
 stage_directory=""

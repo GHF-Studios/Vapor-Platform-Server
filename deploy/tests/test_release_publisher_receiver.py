@@ -9,17 +9,49 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 RECEIVER = REPOSITORY / "deploy/scripts/vapor-release-publish-receiver.sh"
+VERSION = "0.5.0-pre-alpha-0.1.6"
+PLATFORMS = ("linux-x86_64", "windows-x86_64")
+SETUPS = {"linux-x86_64": "vapor-setup", "windows-x86_64": "vapor-setup.exe"}
 
 
 class ReleasePublisherReceiverTests(unittest.TestCase):
-    def run_receiver(self, files, directories, version, platform, publisher_body):
+    def bundle(self, platform, version=VERSION, extra=None):
+        setup = SETUPS[platform]
+        release = f"releases/{version}/{platform}/"
+        files = {
+            f"channels/stable/{platform}.version": (version + "\n").encode(),
+            release + "manifest.json": b"{}",
+            release + "manifest.json.sig": b"a" * 128,
+            release + "vapor.tar.gz": b"payload",
+            release + setup: b"setup",
+        }
+        if extra:
+            files.update({release + name: content for name, content in extra.items()})
+        directories = {
+            "channels",
+            "channels/stable",
+            "releases",
+            f"releases/{version}",
+            f"releases/{version}/{platform}",
+        }
+        return files, directories
+
+    def run_receiver(self, platform_bundles, extra_files=None, command="publish stable-pair"):
         archive_bytes = io.BytesIO()
         with tarfile.open(fileobj=archive_bytes, mode="w:gz") as archive:
-            for name in sorted(directories):
+            all_files = {}
+            all_directories = set()
+            for platform, (files, directories) in platform_bundles.items():
+                all_files.update({f"{platform}/{name}": content for name, content in files.items()})
+                all_directories.update({f"{platform}/{name}" for name in directories})
+                all_directories.add(platform)
+            if extra_files:
+                all_files.update(extra_files)
+            for name in sorted(all_directories):
                 entry = tarfile.TarInfo(name)
                 entry.type = tarfile.DIRTYPE
                 archive.addfile(entry)
-            for name, content in files.items():
+            for name, content in all_files.items():
                 entry = tarfile.TarInfo(name)
                 entry.size = len(content)
                 archive.addfile(entry, io.BytesIO(content))
@@ -29,11 +61,16 @@ class ReleasePublisherReceiverTests(unittest.TestCase):
             platform_checkout = root / "platform"
             scripts = platform_checkout / "deploy/scripts"
             scripts.mkdir(parents=True)
-            updates_root = root / "updates"
             public_key = root / "release-public-key.pem"
             public_key.write_text("test public key\n")
-            publisher = scripts / "publish-vapor-release-bundle.sh"
-            publisher.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + publisher_body)
+            publisher = scripts / "publish-vapor-release-pair.sh"
+            publisher.write_text(
+                "#!/usr/bin/env bash\nset -euo pipefail\n"
+                "root=$1\n"
+                f"test -s \"$root/linux-x86_64/releases/{VERSION}/linux-x86_64/vapor-setup\"\n"
+                f"test -s \"$root/windows-x86_64/releases/{VERSION}/windows-x86_64/vapor-setup.exe\"\n"
+                "echo 'publisher received validated platform pair'\n"
+            )
             publisher.chmod(0o755)
 
             fake_bin = root / "fake-bin"
@@ -46,10 +83,10 @@ class ReleasePublisherReceiverTests(unittest.TestCase):
             environment.update(
                 {
                     "PATH": f"{fake_bin}:{environment['PATH']}",
-                    "SSH_ORIGINAL_COMMAND": f"publish {platform}",
+                    "SSH_ORIGINAL_COMMAND": command,
                     "VAPOR_PLATFORM_CHECKOUT": str(platform_checkout),
                     "VAPOR_RELEASE_PUBLIC_KEY": str(public_key),
-                    "VAPOR_UPDATES_ROOT": str(updates_root),
+                    "VAPOR_UPDATES_ROOT": str(root / "updates"),
                     "VAPOR_RELEASE_INCOMING_ROOT": str(root),
                 }
             )
@@ -62,111 +99,57 @@ class ReleasePublisherReceiverTests(unittest.TestCase):
             )
 
     @unittest.skipIf(os.name == "nt", "the deployment receiver is a Linux shell entrypoint")
-    def test_receiver_reads_compressed_bundle_from_stdin(self):
-        version = "0.5.0-pre-alpha-0.1.5"
-        platform = "linux-x86_64"
-        files = {
-            f"channels/stable/{platform}.version": version.encode(),
-            f"releases/{version}/{platform}/manifest.json": b"{}",
-            f"releases/{version}/{platform}/manifest.json.sig": b"signature",
-            f"releases/{version}/{platform}/vapor.tar.gz": b"payload",
-            f"releases/{version}/{platform}/vapor-setup": b"setup",
-        }
-        directories = {
-            "channels",
-            "channels/stable",
-            "releases",
-            f"releases/{version}",
-            f"releases/{version}/{platform}",
-        }
-        result = self.run_receiver(
-            files,
-            directories,
-            version,
-            platform,
-            "bundle=$1\n"
-            f"test \"$(cat \"$bundle/channels/stable/{platform}.version\")\" = \"{version}\"\n"
-            f"test -s \"$bundle/releases/{version}/{platform}/vapor-setup\"\n"
-            "echo 'publisher received validated bundle'\n",
-        )
-
+    def test_receiver_passes_both_matching_signed_candidates_as_one_pair(self):
+        result = self.run_receiver({p: self.bundle(p) for p in PLATFORMS})
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
-        self.assertIn(b"publisher received validated bundle", result.stdout)
+        self.assertIn(b"publisher received validated platform pair", result.stdout)
 
     @unittest.skipIf(os.name == "nt", "the deployment receiver is a Linux shell entrypoint")
-    def test_receiver_accepts_managed_openssh_trio_without_git_payload(self):
-        version = "0.5.0-pre-alpha-0.1.5"
-        platform = "linux-x86_64"
-        release = f"releases/{version}/{platform}/"
-        files = {
-            f"channels/stable/{platform}.version": version.encode(),
-            release + "manifest.json": b"{}",
-            release + "manifest.json.sig": b"signature",
-            release + "vapor.tar.gz": b"payload",
-            release + "vapor-setup": b"setup",
-            release + "openssh.tar.gz": b"OpenSSH runtime archive",
-            release + "openssh-source.tar.gz": b"OpenSSH source",
-            release + "openssh-notices.tar.gz": b"OpenSSH notices",
+    def test_receiver_rejects_platform_version_mismatch(self):
+        bundles = {
+            "linux-x86_64": self.bundle("linux-x86_64"),
+            "windows-x86_64": self.bundle("windows-x86_64", "0.5.0-pre-alpha-0.1.5"),
         }
-        directories = {
-            "channels", "channels/stable", "releases", f"releases/{version}",
-            f"releases/{version}/{platform}",
+        result = self.run_receiver(bundles)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"must have the same version", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the deployment receiver is a Linux shell entrypoint")
+    def test_receiver_accepts_managed_openssh_assets_for_both_platforms(self):
+        trio = {
+            "openssh.tar.gz": b"OpenSSH runtime archive",
+            "openssh-source.tar.gz": b"OpenSSH source",
+            "openssh-notices.tar.gz": b"OpenSSH notices",
         }
-        result = self.run_receiver(
-            files,
-            directories,
-            version,
-            platform,
-            "bundle=$1\n"
-            f"test -s \"$bundle/{release}openssh.tar.gz\"\n"
-            f"test -s \"$bundle/{release}openssh-source.tar.gz\"\n"
-            f"test -s \"$bundle/{release}openssh-notices.tar.gz\"\n"
-            "echo 'publisher received managed OpenSSH assets without Git'\n",
-        )
+        bundles = {p: self.bundle(p, extra=trio) for p in PLATFORMS}
+        result = self.run_receiver(bundles)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
-        self.assertIn(b"publisher received managed OpenSSH assets without Git", result.stdout)
 
     @unittest.skipIf(os.name == "nt", "the deployment receiver is a Linux shell entrypoint")
     def test_receiver_rejects_obsolete_git_release_asset(self):
-        version = "0.5.0-pre-alpha-0.1.5"
-        platform = "linux-x86_64"
-        release = f"releases/{version}/{platform}/"
-        files = {
-            f"channels/stable/{platform}.version": version.encode(),
-            release + "manifest.json": b"{}",
-            release + "manifest.json.sig": b"signature",
-            release + "vapor.tar.gz": b"payload",
-            release + "vapor-setup": b"setup",
-            release + "git.tar.gz": b"git binary archive",
-        }
-        directories = {
-            "channels", "channels/stable", "releases", f"releases/{version}",
-            f"releases/{version}/{platform}",
-        }
-        result = self.run_receiver(files, directories, version, platform, "exit 0\n")
+        bundles = {p: self.bundle(p) for p in PLATFORMS}
+        files, _ = bundles["linux-x86_64"]
+        files[f"releases/{VERSION}/linux-x86_64/git.tar.gz"] = b"obsolete Git payload"
+        result = self.run_receiver(bundles)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"unexpected release file", result.stderr)
 
     @unittest.skipIf(os.name == "nt", "the deployment receiver is a Linux shell entrypoint")
     def test_receiver_rejects_partial_openssh_asset_trio(self):
-        version = "0.5.0-pre-alpha-0.1.5"
-        platform = "linux-x86_64"
-        release = f"releases/{version}/{platform}/"
-        files = {
-            f"channels/stable/{platform}.version": version.encode(),
-            release + "manifest.json": b"{}",
-            release + "manifest.json.sig": b"signature",
-            release + "vapor.tar.gz": b"payload",
-            release + "vapor-setup": b"setup",
-            release + "openssh.tar.gz": b"OpenSSH runtime archive",
-        }
-        directories = {
-            "channels", "channels/stable", "releases", f"releases/{version}",
-            f"releases/{version}/{platform}",
-        }
-        result = self.run_receiver(files, directories, version, platform, "exit 0\n")
+        bundles = {p: self.bundle(p) for p in PLATFORMS}
+        files, _ = bundles["linux-x86_64"]
+        files[f"releases/{VERSION}/linux-x86_64/openssh.tar.gz"] = b"partial"
+        result = self.run_receiver(bundles)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"managed OpenSSH asset trio is incomplete", result.stderr)
+        self.assertIn(b"asset trio is incomplete", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the deployment receiver is a Linux shell entrypoint")
+    def test_receiver_rejects_legacy_single_platform_command(self):
+        result = self.run_receiver(
+            {p: self.bundle(p) for p in PLATFORMS}, command="publish linux-x86_64"
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"allowed command is publish stable-pair", result.stderr)
 
 
 if __name__ == "__main__":
