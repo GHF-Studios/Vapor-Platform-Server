@@ -322,6 +322,8 @@ jobs:
               $installOutput = & $setup install --channel stable 2>&1
             }
           }
+          Write-Host "Vapor bootstrap install output:"
+          $installOutput | ForEach-Object { Write-Host $_ }
           if ($LASTEXITCODE -ne 0) { $installOutput | Write-Error; throw 'Vapor setup installation failed' }
           if ($rootMode) {
             "VAPOR_ROOT=$requestedRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -373,7 +375,46 @@ jobs:
               if (-not [string]::IsNullOrWhiteSpace($installer)) { break }
             }
           }
-          if ([string]::IsNullOrWhiteSpace($installer)) { throw "Vapor setup did not install release $bootstrapVersion in the selected or supported legacy app roots." }
+          if ([string]::IsNullOrWhiteSpace($installer)) {
+            Write-Host "Vapor bootstrap path diagnostics (root mode: $rootMode):"
+            Write-Host "Requested root: $requestedRoot"
+            Write-Host "Root-file path: $requestedRootFile"
+            Write-Host "Root-file exists: $(Test-Path -LiteralPath $requestedRootFile -PathType Leaf)"
+            if (Test-Path -LiteralPath $requestedRootFile -PathType Leaf) {
+              Write-Host "Root-file contents: '$((Get-Content -LiteralPath $requestedRootFile -Raw).Trim())'"
+            }
+            Write-Host "Installer candidates under the reported root:"
+            if (-not [string]::IsNullOrWhiteSpace($vaporHome) -and (Test-Path -LiteralPath $vaporHome -PathType Container)) {
+              Write-Host "Reported Vapor root: $vaporHome"
+              $reportedBin = Join-Path $vaporHome 'bin'
+              if (Test-Path -LiteralPath $reportedBin -PathType Container) {
+                Get-ChildItem -LiteralPath $reportedBin -Force | ForEach-Object { Write-Host "  $($_.FullName) [$($_.Mode)]" }
+                Get-ChildItem -LiteralPath $reportedBin -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                  Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.FullName) [$($_.Mode)]" }
+                }
+              } else {
+                Write-Host "  No bin directory at $reportedBin"
+              }
+            } else {
+              Write-Host 'No valid root was reported by setup.'
+            }
+            foreach ($appRoot in @(
+              (Join-Path $requestedRoot 'apps/vapor'),
+              (Join-Path $env:LOCALAPPDATA 'Vapor\apps\vapor'),
+              (Join-Path $env:LOCALAPPDATA 'GHF Studios\Vapor\apps\vapor'),
+              (Join-Path $env:LOCALAPPDATA 'Programs\Vapor\apps\vapor'),
+              (Join-Path $HOME 'Vapor\user-data\apps\vapor'),
+              (Join-Path $HOME '.local\share\vapor\apps\vapor')
+            )) {
+              Write-Host "Known app root: $appRoot; exists: $(Test-Path -LiteralPath $appRoot -PathType Container)"
+              if (Test-Path -LiteralPath $appRoot -PathType Container) {
+                Get-ChildItem -LiteralPath $appRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  version: $($_.Name)" }
+              }
+            }
+            $installText = $installOutput -join [Environment]::NewLine
+            if (-not [string]::IsNullOrWhiteSpace($installText)) { Write-Host "Captured installer output: $installText" }
+            throw "Vapor setup did not install release $bootstrapVersion in the selected or supported legacy app roots."
+          }
           "VAPOR_HOME=$vaporHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "VAPOR_PLATFORM_SOURCE=$HOME\Vapor\sources\Vapor-Platform-Server" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $targetBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
