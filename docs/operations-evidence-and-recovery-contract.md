@@ -1,10 +1,10 @@
 # Operations evidence and recovery contract
 
-Status: legacy schema-v2 implementation record. For the current target for new
-backups, see `docs/superpowers/specs/2026-11-08-state-only-owner-recovery.md`.
-The hourly full-host/plaintext-secret design below is superseded and must not be
-used as the specification for new archives. Existing v2 archives remain
-untouched until a state-only copy and restore have been validated.
+Status: full-host recovery contract. Routine state-only exports remain a
+separate lightweight snapshot. New full archives preserve host configuration
+and source pins but leave Artifact releases and Build Cache snapshots on the
+mounted Hetzner Storage Box; older schema-v2 archives may still contain release
+payloads.
 
 ## Purpose
 
@@ -52,8 +52,8 @@ vapor-platform-recovery/
     identity/
     operations/
     registry/
-    updates/
-    build-cache/                 # target snapshots/staging excluded as rebuildable
+    updates/                      # omitted from new bundles; older bundles may contain releases
+    build-cache/                  # omitted as rebuildable output
   config/
     vapor-server/                # includes service credentials
   host/
@@ -70,6 +70,13 @@ secrets_included = true
 archive_encryption = "none"
 ```
 
+New full bundles require the same `/srv/vapor-storage` share during recovery
+and do not independently back up its contents. This avoids copying large
+release and snapshot payloads onto the capacity-limited VPS disk. Storage Box
+credentials remain host-only at `/etc/vapor-server/storage-box.credentials`;
+they are excluded from the archive and must be provisioned again on a rebuilt
+host.
+
 If `VAPOR_ADMIN_DOMAIN` is configured, the recovery archive preserves that
 hostname and the matching Caddy/Identity settings. A fresh-host activation then
 depends on the admin DNS record and the provider callback configuration being
@@ -81,7 +88,8 @@ HTTPS, and login checks first.
 The manifest lists included categories, runtime mode, source and recursive
 submodule pins, the exporting host's detected OS/architecture, stable Rust/Cargo
 versions and compiler host triple observed when the export ran, creation time,
-and rebuildable exclusions. These compiler values describe the export host;
+rebuildable exclusions, and the required external storage mount. Artifact and
+Build Cache data are not included. These compiler values describe the export host;
 they do not prove which compiler produced the binaries currently serving
 requests. Fresh-host reconstruction must select a compiler/toolchain from the
 source/build contract and record that choice as part of the rebuild operation.
@@ -92,8 +100,8 @@ download against its declared size and digest. Bundles are recovery material,
 not release distribution or audit storage.
 
 Build Cache's service-owned metadata is included, while target snapshots and
-temporary candidate staging are excluded as reproducible build output. All
-active state-writing services are quiesced during archive copying, including
+temporary candidate staging are excluded as reproducible build output. Artifact
+releases also remain on the external Storage Box. All active state-writing services are quiesced during archive copying, including
 Registry and Artifact. Platform is stopped before its temporary SSH expiry
 timers; the exporter stops those timers and waits for already-queued expiry
 helpers to finish before copying SQLite state. It resumes the services and

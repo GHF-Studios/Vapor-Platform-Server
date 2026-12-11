@@ -177,6 +177,7 @@ def validate_state_only_members(
         f"{ROOT}/state/docs/current/",
         f"{ROOT}/state/docs/releases/",
         f"{ROOT}/state/updates/releases/",
+        f"{ROOT}/state/updates/channels/",
     )
     allowed_dirs = {ROOT, f"{ROOT}/state"}
     for file_path in allowed_exact:

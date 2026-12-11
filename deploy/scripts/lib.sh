@@ -44,6 +44,17 @@ VAPOR_HTTP_FALLBACK_HOST="${VAPOR_HTTP_FALLBACK_HOST:-}"
 VAPOR_TOOLCHAIN_ROOT="${VAPOR_TOOLCHAIN_ROOT:-/opt/vapor/tools}"
 VAPOR_CARGO_HOME="${VAPOR_CARGO_HOME:-${VAPOR_TOOLCHAIN_ROOT}/cargo}"
 VAPOR_RUSTUP_HOME="${VAPOR_RUSTUP_HOME:-${VAPOR_TOOLCHAIN_ROOT}/rustup}"
+VAPOR_STORAGE_BOX_HOST="${VAPOR_STORAGE_BOX_HOST:-u736941.your-storagebox.de}"
+VAPOR_STORAGE_BOX_SHARE="${VAPOR_STORAGE_BOX_SHARE:-backup}"
+VAPOR_STORAGE_BOX_USER="${VAPOR_STORAGE_BOX_USER:-u736941}"
+VAPOR_STORAGE_MOUNT="${VAPOR_STORAGE_MOUNT:-/srv/vapor-storage}"
+VAPOR_STORAGE_CREDENTIALS="${VAPOR_STORAGE_CREDENTIALS:-${VAPOR_CONFIG_DIR}/storage-box.credentials}"
+if [ "${VAPOR_STORAGE_CREDENTIALS}" != "/etc/vapor-server/storage-box.credentials" ]; then
+  echo "error: Storage Box credentials must use /etc/vapor-server/storage-box.credentials; custom paths are not supported" >&2
+  exit 1
+fi
+VAPOR_UPDATES_ROOT="${VAPOR_UPDATES_ROOT:-${VAPOR_STORAGE_MOUNT}/artifact}"
+VAPOR_BUILD_CACHE_ROOT="${VAPOR_BUILD_CACHE_ROOT:-${VAPOR_STORAGE_MOUNT}/build-cache}"
 if [ -x "${VAPOR_CARGO_HOME}/bin/cargo" ]; then
   export CARGO_HOME="${VAPOR_CARGO_HOME}"
   export RUSTUP_HOME="${VAPOR_RUSTUP_HOME}"
@@ -84,6 +95,28 @@ install_dir() {
   local path="$4"
 
   install -d -o "$owner" -g "$group" -m "$mode" "$path"
+}
+
+require_vapor_storage_root() {
+  local root="$1"
+  local service_root="$2"
+  local expected_root expected_source actual
+  case "${service_root}" in
+    artifact) expected_root="${VAPOR_STORAGE_MOUNT}/artifact" ;;
+    build-cache) expected_root="${VAPOR_STORAGE_MOUNT}/build-cache" ;;
+    *) echo "error: unknown Vapor storage service root" >&2; return 1 ;;
+  esac
+  expected_source="//${VAPOR_STORAGE_BOX_HOST}/${VAPOR_STORAGE_BOX_SHARE}"
+  if [ "${root}" != "${expected_root}" ] || [ -L "${VAPOR_STORAGE_MOUNT}" ] || \
+    [ -L "${root}" ] || [ ! -d "${root}" ] || ! mountpoint -q "${VAPOR_STORAGE_MOUNT}"; then
+    echo "error: ${service_root} root is not beneath an active Storage Box mount" >&2
+    return 1
+  fi
+  actual="$(findmnt -rn -M "${VAPOR_STORAGE_MOUNT}" -o FSTYPE,SOURCE 2>/dev/null || true)"
+  if [ "${actual}" != "cifs ${expected_source}" ]; then
+    echo "error: ${service_root} root is not backed by the configured CIFS share" >&2
+    return 1
+  fi
 }
 
 ensure_env_assignment() {

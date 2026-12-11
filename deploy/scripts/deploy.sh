@@ -91,6 +91,12 @@ ensure_env_assignment \
 
 DEPLOY_OPERATION_STARTED_AT_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 DEPLOY_OPERATION_REVISION="unknown"
+ACTIVE_STORAGE_SERVICES_BEFORE_DEPLOY=()
+for storage_service in vapor-artifact.service vapor-build-cache.service; do
+  if systemctl is-active --quiet "${storage_service}"; then
+    ACTIVE_STORAGE_SERVICES_BEFORE_DEPLOY+=("${storage_service}")
+  fi
+done
 record_deploy_operation() {
   local status="$?"
   local result="failed"
@@ -102,6 +108,12 @@ record_deploy_operation() {
   fi
   if [ "$status" -eq 0 ]; then
     result="success"
+  else
+    for service in "${ACTIVE_STORAGE_SERVICES_BEFORE_DEPLOY[@]}"; do
+      if ! systemctl is-active --quiet "${service}"; then
+        systemctl start "${service}" || echo "warning: could not restart ${service} after failed deployment" >&2
+      fi
+    done
   fi
   finished_at_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if ! write_operation_record \
@@ -174,25 +186,15 @@ install_dir "${VAPOR_USER}" "${VAPOR_GROUP}" 0750 "${VAPOR_STATE_ROOT}/updates"
 install_dir "${VAPOR_USER}" "${VAPOR_GROUP}" 0750 "${VAPOR_STATE_ROOT}/build-cache"
 install_dir "${VAPOR_USER}" "${VAPOR_GROUP}" 0750 "${VAPOR_STATE_ROOT}/platform"
 
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_HOST "${VAPOR_STORAGE_BOX_HOST}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_SHARE "${VAPOR_STORAGE_BOX_SHARE}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_USER "${VAPOR_STORAGE_BOX_USER}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_MOUNT "${VAPOR_STORAGE_MOUNT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_CREDENTIALS "${VAPOR_STORAGE_CREDENTIALS}"
+
 # Docs publication depends on a server-local token. Bootstrap creates this on a
 # fresh host; recreate it if an existing deployment lost the config file.
 install_dir root "${VAPOR_GROUP}" 0750 "${VAPOR_CONFIG_DIR}"
-install_secret_env \
-  "${VAPOR_CONFIG_DIR}/artifact.env" \
-"VAPOR_ARTIFACT_BIND=127.0.0.1:7116
-VAPOR_UPDATES_ROOT=${VAPOR_STATE_ROOT}/updates"
-install_secret_env \
-  "${VAPOR_CONFIG_DIR}/build-cache.env" \
-"VAPOR_BUILD_CACHE_BIND=127.0.0.1:7117
-VAPOR_BUILD_CACHE_ROOT=${VAPOR_STATE_ROOT}/build-cache"
-ensure_env_assignment \
-  "${VAPOR_CONFIG_DIR}/build-cache.env" \
-  VAPOR_BUILD_CACHE_BIND \
-  127.0.0.1:7117
-ensure_env_assignment \
-  "${VAPOR_CONFIG_DIR}/build-cache.env" \
-  VAPOR_BUILD_CACHE_ROOT \
-  "${VAPOR_STATE_ROOT}/build-cache"
 ensure_env_assignment \
   "${VAPOR_CONFIG_DIR}/platform.env" \
   VAPOR_PLATFORM_OPERATIONS_FILE \
@@ -255,6 +257,30 @@ ensure_runtime_access \
   "${VAPOR_DEPLOY_ROOT}/target/release/vapor_artifact_server" \
   "${VAPOR_DEPLOY_ROOT}/target/release/vapor_build_cache_server" \
   "${VAPOR_DEPLOY_ROOT}/target/release/vapor_platform_server"
+
+VAPOR_UPDATES_ROOT="${VAPOR_STORAGE_MOUNT}/artifact"
+VAPOR_BUILD_CACHE_ROOT="${VAPOR_STORAGE_MOUNT}/build-cache"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_UPDATES_ROOT "${VAPOR_UPDATES_ROOT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_BUILD_CACHE_ROOT "${VAPOR_BUILD_CACHE_ROOT}"
+"${VAPOR_DEPLOY_ROOT}/deploy/scripts/configure-storage-box.sh"
+install_secret_env \
+  "${VAPOR_CONFIG_DIR}/artifact.env" \
+"VAPOR_ARTIFACT_BIND=127.0.0.1:7116
+VAPOR_UPDATES_ROOT=${VAPOR_UPDATES_ROOT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/artifact.env" VAPOR_UPDATES_ROOT "${VAPOR_UPDATES_ROOT}"
+install_secret_env \
+  "${VAPOR_CONFIG_DIR}/build-cache.env" \
+"VAPOR_BUILD_CACHE_BIND=127.0.0.1:7117
+VAPOR_BUILD_CACHE_ROOT=${VAPOR_BUILD_CACHE_ROOT}"
+ensure_env_assignment \
+  "${VAPOR_CONFIG_DIR}/build-cache.env" \
+  VAPOR_BUILD_CACHE_BIND \
+  127.0.0.1:7117
+ensure_env_assignment \
+  "${VAPOR_CONFIG_DIR}/build-cache.env" \
+  VAPOR_BUILD_CACHE_ROOT \
+  "${VAPOR_BUILD_CACHE_ROOT}"
+
 "${VAPOR_DEPLOY_ROOT}/deploy/scripts/install-systemd.sh"
 "${VAPOR_DEPLOY_ROOT}/deploy/scripts/install-caddy.sh"
 

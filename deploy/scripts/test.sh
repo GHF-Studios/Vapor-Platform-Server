@@ -4,8 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 
-CARGO="${CARGO:-cargo}"
-TARGET_DIR="${VAPOR_PLATFORM_SERVER_TARGET_DIR:-${REPO_ROOT}/target}"
+VAPOR_CLI="${VAPOR_CLI:-vapor}"
 
 PACKAGES=(
   .
@@ -41,19 +40,44 @@ python3 -m py_compile \
   "${SCRIPT_DIR}/deploy-service.py"
 rm -rf -- "${SCRIPT_DIR}/__pycache__"
 
-echo "test: Atlas source and static site build"
-python3 "${REPO_ROOT}/Atlas/tools/atlas.py" validate --root "${REPO_ROOT}/Atlas"
-ATLAS_TEST_OUTPUT="$(mktemp -d)"
-trap 'rm -rf -- "${ATLAS_TEST_OUTPUT}"' EXIT
-python3 "${REPO_ROOT}/Atlas/tools/atlas.py" build \
-  --root "${REPO_ROOT}/Atlas" \
-  --output "${ATLAS_TEST_OUTPUT}" \
-  --base-url /atlas/ \
-  --source-revision test
-test -s "${ATLAS_TEST_OUTPUT}/index.html"
-test -s "${ATLAS_TEST_OUTPUT}/atlas.json"
-rm -rf -- "${ATLAS_TEST_OUTPUT}"
-trap - EXIT
+if [ -f "${REPO_ROOT}/Atlas/tools/atlas.py" ]; then
+  echo "test: Atlas source and static site build"
+  python3 "${REPO_ROOT}/Atlas/tools/atlas.py" validate --root "${REPO_ROOT}/Atlas"
+  ATLAS_TEST_OUTPUT="$(mktemp -d)"
+  trap 'rm -rf -- "${ATLAS_TEST_OUTPUT}"' EXIT
+  python3 "${REPO_ROOT}/Atlas/tools/atlas.py" build \
+    --root "${REPO_ROOT}/Atlas" \
+    --output "${ATLAS_TEST_OUTPUT}" \
+    --base-url /atlas/ \
+    --source-revision test
+  test -s "${ATLAS_TEST_OUTPUT}/index.html"
+  test -s "${ATLAS_TEST_OUTPUT}/atlas.json"
+  rm -rf -- "${ATLAS_TEST_OUTPUT}"
+  trap - EXIT
+else
+  echo "test: Atlas documentation source"
+  test -s "${REPO_ROOT}/Atlas/README.md"
+  test -s "${REPO_ROOT}/Atlas/TABLE_OF_CONTENTS.md"
+  python3 - "${REPO_ROOT}/Atlas" <<'PY'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+entrypoints = (root / "README.md", root / "TABLE_OF_CONTENTS.md")
+link_pattern = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+missing = []
+for source in entrypoints:
+    for destination in link_pattern.findall(source.read_text(encoding="utf-8")):
+        destination = destination.strip().split("#", 1)[0]
+        if not destination or "://" in destination or destination.startswith("mailto:"):
+            continue
+        if not (source.parent / destination).resolve().is_file():
+            missing.append(f"{source.relative_to(root)} -> {destination}")
+if missing:
+    raise SystemExit("Atlas entrypoint contains missing local links:\n  " + "\n  ".join(missing))
+PY
+fi
 
 echo "test: state-bundle validator"
 python3 -m unittest discover   -s "${REPO_ROOT}/deploy/tests"   -p 'test_*.py'
@@ -61,10 +85,9 @@ python3 -m unittest discover   -s "${REPO_ROOT}/deploy/tests"   -p 'test_*.py'
 for package in "${PACKAGES[@]}"; do
   echo "test: ${package}"
 
-  "${CARGO}" test \
-    --locked \
-    --manifest-path "${REPO_ROOT}/${package}/Cargo.toml" \
-    --target-dir "${TARGET_DIR}"
+  "${VAPOR_CLI}" sdk \
+    --workspace "${REPO_ROOT}/${package}" \
+    test
 done
 
 echo "test: all Vapor Platform Server checks passed"

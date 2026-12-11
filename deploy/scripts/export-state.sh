@@ -95,6 +95,11 @@ if [ "$(git -C "${VAPOR_DEPLOY_ROOT}" rev-parse HEAD)" != "${DEPLOY_COMMIT}" ] |
   echo "error: Platform source changed while acquiring the recovery lock; retry the export" >&2
   exit 1
 fi
+# Artifact and Build Cache are durable external data on the CIFS mount. Do not
+# duplicate their payload into hourly VPS archives; host recovery reattaches
+# the same Storage Box and the bundle records that dependency explicitly.
+require_vapor_storage_root "${VAPOR_UPDATES_ROOT}" artifact
+require_vapor_storage_root "${VAPOR_BUILD_CACHE_ROOT}" build-cache
 
 TMP_DIR="$(mktemp -d "${BACKUP_ROOT}/.export.XXXXXX")"
 BUNDLE_ROOT="${TMP_DIR}/vapor-platform-recovery"
@@ -143,14 +148,19 @@ pause_temporary_ssh_expiry
 
 if [ -d "${VAPOR_STATE_ROOT}" ]; then
   tar \
-    --exclude='./build-cache/targets' \
-    --exclude='./build-cache/staging' \
+    --exclude='./updates' \
+    --exclude='./build-cache' \
     -C "${VAPOR_STATE_ROOT}" -cf - . \
     | tar -C "${BUNDLE_ROOT}/state" -xf -
 fi
 
 if [ -d "${VAPOR_CONFIG_DIR}" ]; then
-  cp -a "${VAPOR_CONFIG_DIR}/." "${BUNDLE_ROOT}/config/vapor-server/"
+  shopt -s dotglob nullglob
+  for config_entry in "${VAPOR_CONFIG_DIR}"/*; do
+    [ "$(basename -- "${config_entry}")" = storage-box.credentials ] && continue
+    cp -a -- "${config_entry}" "${BUNDLE_ROOT}/config/vapor-server/"
+  done
+  shopt -u dotglob nullglob
 fi
 
 copy_host_file() {
@@ -247,6 +257,9 @@ manifest = {
     "secrets_included": "true",
     "archive_encryption": quote("none"),
     "build_outputs_excluded": "true",
+    "external_storage_required": "true",
+    "external_storage_mount": quote("/srv/vapor-storage"),
+    "external_storage_data_included": "false",
     "source_pins_included": "true",
     "config_included": "true",
     "recovery_kit_included": "true",

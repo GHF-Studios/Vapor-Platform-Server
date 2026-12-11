@@ -177,10 +177,11 @@ while the implementation is still moving quickly.
 - Improve dashboard role-management UX beyond the first functional grant/revoke
   forms and audit table.
 - Implement durable Platform build-operation records and the optional worker
-  lifecycle only after the canonical lock/recipe inputs are available. Keep
-  local source builds usable without the worker; keep shared `sccache` data
-  separate from Build Cache target snapshots. The Build Cache service/admin
-  section already exists, but neither is evidence that a native builder exists.
+  lifecycle only after the canonical lock/recipe inputs are available. One
+  signed target snapshot path is intended to seed both developer builds and CI;
+  local source builds remain usable without a worker or snapshot. The Build Cache
+  service/admin section already exists, but neither is evidence that a native
+  builder exists.
 - Decide how Vapor Shell should wrap server REST APIs without making raw HTTP
   details the normal user workflow.
 - Configure GitHub branch protection once the exact protected-branch policy is

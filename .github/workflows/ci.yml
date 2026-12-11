@@ -2,92 +2,479 @@ name: CI
 
 on:
   workflow_call:
+    secrets:
+      VAPOR_SOURCE_READ_TOKEN:
+        required: false
   pull_request:
   push:
-    branches-ignore:
-      - main
+    branches:
+      - dev
+
+permissions:
+  contents: read
 
 jobs:
-  root-ci:
-    runs-on: ubuntu-latest
+  linux-vapor-ci:
+    name: Vapor-managed Linux checks and node-agent package
+    # Match Vapor's supported Linux runtime baseline (Ubuntu 22.04 / glibc 2.35).
+    # `ubuntu-latest` advanced to newer glibc and made this bootstrap lane
+    # inconsistent with the signed release payload's declared minimum.
+    runs-on: ubuntu-22.04
+    env:
+      VAPOR_SOURCE_READ_TOKEN: ${{ secrets.VAPOR_SOURCE_READ_TOKEN || github.token }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
         with:
-          submodules: recursive
+          python-version: "3.11"
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - name: Verify signed Vapor bootstrap, install its toolchain, and clone this revision through Vapor
+        shell: bash
+        env:
+          PLATFORM_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import shutil
+          import subprocess
+          import urllib.request
 
-      - name: Run Platform Server test recipe
-        run: deploy/scripts/test.sh
+          origin = "https://vapor.ghf-studios.site"
+          platform = "linux-x86_64"
+          key_id = "vapor-release-2026-11-24"
+          raw_key = bytes.fromhex("1e3ab22c2cf6cb7c67cf92ca5a9e242e8fc697c15ed04589da4cbd7ed1842a43")
+          api = f"{origin}/api/updates/v1/vapor/stable/{platform}/latest.json"
+          with urllib.request.urlopen(api, timeout=30) as response:
+              manifest_bytes = response.read(64 * 1024 + 1)
+          if len(manifest_bytes) > 64 * 1024:
+              raise SystemExit("release manifest is too large")
+          with urllib.request.urlopen(api + ".sig", timeout=30) as response:
+              signature_hex = response.read(256).decode("ascii").strip()
+          if not re.fullmatch(r"[0-9a-f]{128}", signature_hex):
+              raise SystemExit("release signature is malformed")
+          manifest = json.loads(manifest_bytes)
+          if manifest.get("key_id") != key_id or manifest.get("channel") != "stable" or manifest.get("platform") != platform:
+              raise SystemExit("release manifest identity does not match the pinned Vapor release")
+          version = manifest.get("version")
+          if not isinstance(version, str) or not re.fullmatch(r"0\.5\.0-pre-alpha-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+              raise SystemExit("bootstrap version does not follow the pinned pre-alpha SemVer policy")
+          setup = manifest.get("setup")
+          if not isinstance(setup, dict):
+              raise SystemExit("release manifest has no signed setup payload")
+          setup_url = setup.get("url")
+          expected_url = f"{origin}/api/updates/v1/vapor/releases/{version}/{platform}/vapor-setup"
+          if setup_url != expected_url:
+              raise SystemExit("signed setup URL is outside the expected immutable release path")
+          expected_size = setup.get("size")
+          expected_digest = setup.get("sha256")
+          if not isinstance(expected_size, int) or expected_size <= 0 or not re.fullmatch(r"[0-9a-f]{64}", str(expected_digest)):
+              raise SystemExit("signed setup size or digest is invalid")
 
-  node-agent-package:
-    name: Build Linux node-agent package
-    needs: root-ci
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          public_der = temp / "vapor-release-public.der"
+          public_der.write_bytes(bytes.fromhex("302a300506032b6570032100") + raw_key)
+          manifest_path = temp / "vapor-release-manifest.json"
+          signature_path = temp / "vapor-release-manifest.sig"
+          manifest_path.write_bytes(manifest_bytes)
+          signature_path.write_bytes(bytes.fromhex(signature_hex))
+          openssl = shutil.which("openssl")
+          if openssl is None:
+              raise SystemExit("OpenSSL is required to verify the signed Vapor bootstrap")
+          subprocess.run([
+              openssl, "pkeyutl", "-verify", "-pubin", "-keyform", "DER",
+              "-inkey", str(public_der), "-rawin", "-in", str(manifest_path),
+              "-sigfile", str(signature_path),
+          ], check=True, stdout=subprocess.DEVNULL)
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+          with urllib.request.urlopen(setup_url, timeout=300) as response:
+              setup_bytes = response.read(expected_size + 1)
+          if len(setup_bytes) != expected_size or hashlib.sha256(setup_bytes).hexdigest() != expected_digest:
+              raise SystemExit("vapor-setup does not match its authenticated size and digest")
+          setup_path = temp / "vapor-setup"
+          setup_path.write_bytes(setup_bytes)
+          setup_path.chmod(0o700)
+          (temp / "vapor-bootstrap-version.txt").write_text(version + "\n", encoding="ascii")
+          print(setup_path)
+          PY
 
-      - name: Build the worker agent and restricted operation helper
-        run: cargo build --locked --release --bin vapor_node_agent --bin vapor_node_ops
+          setup="$RUNNER_TEMP/vapor-setup"
+          installed_root_file="$RUNNER_TEMP/vapor-installed-root.txt"
+          "$setup" install --channel stable --print-root-file "$installed_root_file"
+          bootstrap_version="$(cat "$RUNNER_TEMP/vapor-bootstrap-version.txt")"
+          vapor_home_candidates=()
+          if [[ -s "$installed_root_file" ]]; then
+            vapor_home_candidates+=("$(cat "$installed_root_file")")
+          fi
+          # Stable setup versions in the feed predate --print-root-file and
+          # have used both the old Vapor/user-data tree and XDG app data.
+          vapor_data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+          vapor_home_candidates+=(
+            "$HOME/Vapor/user-data/apps/vapor/releases/$bootstrap_version"
+            "$vapor_data_home/vapor/apps/vapor/releases/$bootstrap_version"
+          )
+          vapor_home=""
+          for candidate in "${vapor_home_candidates[@]}"; do
+            if [[ "${candidate##*/}" == "$bootstrap_version" ]] \
+              && [[ -x "$candidate/bin/x86_64-unknown-linux-gnu/vapor-installer" ]]; then
+              vapor_home="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$vapor_home" ]]; then
+            echo "Vapor setup did not install the verified release under any reported or supported legacy root:" >&2
+            printf '  %s\n' "${vapor_home_candidates[@]}" >&2
+            exit 1
+          fi
+          installed_version="${vapor_home##*/}"
+          if [[ "$installed_version" != "$bootstrap_version" ]]; then
+            echo "Installed Vapor version '$installed_version' differs from the verified bootstrap '$bootstrap_version'." >&2
+            exit 1
+          fi
+          target_bin="$vapor_home/bin/x86_64-unknown-linux-gnu"
+          test -x "$target_bin/vapor-installer"
+          export VAPOR_HOME="$vapor_home"
+          export PATH="$target_bin:$PATH"
+          printf 'VAPOR_HOME=%s\n' "$vapor_home" >> "$GITHUB_ENV"
+          printf '%s\n' "$target_bin" >> "$GITHUB_PATH"
+          vapor-installer toolchain install
+          vapor-installer superworkspace create
 
-      - name: Assemble checksummed install package
+          credential_helper="$RUNNER_TEMP/vapor-git-credential"
+          cat > "$credential_helper" <<'SH'
+          #!/bin/sh
+          protocol=
+          host=
+          path=
+          while IFS= read -r line; do
+            case "$line" in
+              protocol=*) protocol=${line#protocol=} ;;
+              host=*) host=${line#host=} ;;
+              path=*) path=${line#path=} ;;
+            esac
+          done
+          case "$protocol:$host:$path" in
+            https:github.com:GHF-Studios/*)
+              printf 'username=x-access-token\npassword=%s\n' "$VAPOR_SOURCE_READ_TOKEN"
+              ;;
+          esac
+          SH
+          chmod 700 "$credential_helper"
+          # Vapor's Git provider inherits Git's process-local environment config.
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0=credential.https://github.com.useHttpPath
+          export GIT_CONFIG_VALUE_0=true
+          export GIT_CONFIG_KEY_1=credential.helper
+          export GIT_CONFIG_VALUE_1="!$credential_helper"
+          git_provider="$(command -v git)"
+          test -x "$git_provider"
+          export VAPOR_GIT="$git_provider"
+          printf 'VAPOR_GIT=%s\n' "$git_provider" >> "$GITHUB_ENV"
+          vapor-installer source clone Vapor-Platform-Server --revision "$PLATFORM_REVISION"
+          source_root="$HOME/Vapor/sources/Vapor-Platform-Server"
+          test -f "$source_root/Workspace.vapor.toml"
+          printf 'VAPOR_PLATFORM_SOURCE=%s\n' "$source_root" >> "$GITHUB_ENV"
+
+      - name: Run the Platform test recipe through Vapor-managed Cargo
         shell: bash
         run: |
           set -euo pipefail
-          package_dir="${RUNNER_TEMP}/vapor-node-agent-package"
-          mkdir -p "${package_dir}" dist
-          install -m 0755 target/release/vapor_node_agent "${package_dir}/vapor-node-agent"
-          install -m 0755 target/release/vapor_node_ops "${package_dir}/vapor-node-ops"
-          install -m 0644 deploy/node-agent/vapor-node-agent.service "${package_dir}/vapor-node-agent.service"
-          install -m 0644 deploy/node-agent/vapor-node-agent.sudoers "${package_dir}/vapor-node-agent.sudoers"
-          install -m 0644 deploy/node-agent/README.md "${package_dir}/README.md"
-          archive="dist/vapor-node-agent-linux-x86_64.tar.gz"
-          tar -C "${package_dir}" -czf "${archive}" .
-          (cd dist && sha256sum vapor-node-agent-linux-x86_64.tar.gz > vapor-node-agent-linux-x86_64.tar.gz.sha256)
+          cd "$VAPOR_PLATFORM_SOURCE"
+          VAPOR_CLI=vapor deploy/scripts/test.sh
+
+      - name: Build the node-agent package through Vapor-managed release Cargo
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$VAPOR_PLATFORM_SOURCE"
+          vapor sdk --verbose --workspace "$VAPOR_PLATFORM_SOURCE" build-release 2>&1 | tee "$RUNNER_TEMP/vapor-platform-build.log"
+          target_dir="$(sed -n 's/^  cargo_target_dir: //p' "$RUNNER_TEMP/vapor-platform-build.log" | tail -n 1)"
+          test -n "$target_dir"
+          data_root="$(dirname "$(dirname "$(dirname "$target_dir")")")"
+          package_root="$data_root/output/vapor-node-agent-package"
+          package_dir="$package_root/files"
+          mkdir -p "$package_dir"
+          target_profile="$target_dir/x86_64-unknown-linux-gnu/release"
+          test -x "$target_profile/vapor_node_agent"
+          test -x "$target_profile/vapor_node_ops"
+          install -m 0755 "$target_profile/vapor_node_agent" "$package_dir/vapor-node-agent"
+          install -m 0755 "$target_profile/vapor_node_ops" "$package_dir/vapor-node-ops"
+          install -m 0644 "$VAPOR_PLATFORM_SOURCE/deploy/node-agent/vapor-node-agent.service" "$package_dir/vapor-node-agent.service"
+          install -m 0644 "$VAPOR_PLATFORM_SOURCE/deploy/node-agent/vapor-node-agent.sudoers" "$package_dir/vapor-node-agent.sudoers"
+          install -m 0644 "$VAPOR_PLATFORM_SOURCE/deploy/node-agent/README.md" "$package_dir/README.md"
+          archive="$package_root/vapor-node-agent-linux-x86_64.tar.gz"
+          tar -C "$package_dir" -czf "$archive" .
+          (cd "$package_root" && sha256sum vapor-node-agent-linux-x86_64.tar.gz > vapor-node-agent-linux-x86_64.tar.gz.sha256)
+          printf 'root=%s\n' "$package_root" >> "$GITHUB_OUTPUT"
 
       - name: Publish install package artifact
         uses: actions/upload-artifact@v4
         with:
           name: vapor-node-agent-linux-x86_64
-          path: dist/vapor-node-agent-linux-x86_64.tar.gz*
+          path: ${{ steps.package.outputs.root }}/vapor-node-agent-linux-x86_64.tar.gz*
           if-no-files-found: error
           retention-days: 30
 
-  windows-recovery-tests:
+  windows-recovery-checks:
     runs-on: windows-latest
+    env:
+      VAPOR_SOURCE_READ_TOKEN: ${{ secrets.VAPOR_SOURCE_READ_TOKEN || github.token }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Run deployment helper tests
+      - name: Verify signed Vapor bootstrap, install its toolchain, and clone this revision through Vapor
         shell: pwsh
-        run: python -m unittest discover -s deploy/tests -p 'test_*.py'
+        env:
+          PLATFORM_REVISION: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import shutil
+          import subprocess
+          import urllib.request
 
-      - name: Test owner-held USB recovery sync
-        shell: pwsh
-        run: ./deploy/tests/test_backup_to_usb.ps1
+          origin = "https://vapor.ghf-studios.site"
+          platform = "windows-x86_64"
+          key_id = "vapor-release-2026-11-24"
+          raw_key = bytes.fromhex("1e3ab22c2cf6cb7c67cf92ca5a9e242e8fc697c15ed04589da4cbd7ed1842a43")
+          api = f"{origin}/api/updates/v1/vapor/stable/{platform}/latest.json"
+          with urllib.request.urlopen(api, timeout=30) as response:
+              manifest_bytes = response.read(64 * 1024 + 1)
+          if len(manifest_bytes) > 64 * 1024:
+              raise SystemExit("release manifest is too large")
+          with urllib.request.urlopen(api + ".sig", timeout=30) as response:
+              signature_hex = response.read(256).decode("ascii").strip()
+          if not re.fullmatch(r"[0-9a-f]{128}", signature_hex):
+              raise SystemExit("release signature is malformed")
+          manifest = json.loads(manifest_bytes)
+          if manifest.get("key_id") != key_id or manifest.get("channel") != "stable" or manifest.get("platform") != platform:
+              raise SystemExit("release manifest identity does not match the pinned Vapor release")
+          version = manifest.get("version")
+          if not isinstance(version, str) or not re.fullmatch(r"0\.5\.0-pre-alpha-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+              raise SystemExit("bootstrap version does not follow the pinned pre-alpha SemVer policy")
+          setup = manifest.get("setup")
+          if not isinstance(setup, dict):
+              raise SystemExit("release manifest has no signed setup payload")
+          setup_url = setup.get("url")
+          expected_url = f"{origin}/api/updates/v1/vapor/releases/{version}/{platform}/vapor-setup.exe"
+          if setup_url != expected_url:
+              raise SystemExit("signed setup URL is outside the expected immutable release path")
+          expected_size = setup.get("size")
+          expected_digest = setup.get("sha256")
+          if not isinstance(expected_size, int) or expected_size <= 0 or not re.fullmatch(r"[0-9a-f]{64}", str(expected_digest)):
+              raise SystemExit("signed setup size or digest is invalid")
 
-      - name: Test source-pinned state-only USB recovery kit
-        shell: pwsh
-        run: ./deploy/tests/test_backup_state_only_to_usb.ps1
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          public_der = temp / "vapor-release-public.der"
+          public_der.write_bytes(bytes.fromhex("302a300506032b6570032100") + raw_key)
+          manifest_path = temp / "vapor-release-manifest.json"
+          signature_path = temp / "vapor-release-manifest.sig"
+          manifest_path.write_bytes(manifest_bytes)
+          signature_path.write_bytes(bytes.fromhex(signature_hex))
+          openssl = shutil.which("openssl") or r"C:\Program Files\Git\usr\bin\openssl.exe"
+          if not pathlib.Path(openssl).is_file():
+              raise SystemExit("OpenSSL is required to verify the signed Vapor bootstrap")
+          subprocess.run([
+              openssl, "pkeyutl", "-verify", "-pubin", "-keyform", "DER",
+              "-inkey", str(public_der), "-rawin", "-in", str(manifest_path),
+              "-sigfile", str(signature_path),
+          ], check=True, stdout=subprocess.DEVNULL)
 
-      - name: Test USB recovery task triggers
+          with urllib.request.urlopen(setup_url, timeout=300) as response:
+              setup_bytes = response.read(expected_size + 1)
+          if len(setup_bytes) != expected_size or hashlib.sha256(setup_bytes).hexdigest() != expected_digest:
+              raise SystemExit("vapor-setup does not match its authenticated size and digest")
+          setup_path = temp / "vapor-setup.exe"
+          setup_path.write_bytes(setup_bytes)
+          (temp / "vapor-bootstrap-version.txt").write_text(version + "\n", encoding="ascii")
+          print(setup_path)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Signed Vapor bootstrap verification failed' }
+
+          $setup = Join-Path $env:RUNNER_TEMP 'vapor-setup.exe'
+          $requestedRoot = Join-Path $env:RUNNER_TEMP 'vapor-root'
+          $requestedRootFile = Join-Path $env:RUNNER_TEMP 'vapor-installed-root.txt'
+          New-Item -ItemType Directory -Force -Path $requestedRoot | Out-Null
+          function Invoke-VaporSetup([string[]]$Arguments) {
+            $stdoutPath = Join-Path $env:RUNNER_TEMP 'vapor-setup.stdout.txt'
+            $stderrPath = Join-Path $env:RUNNER_TEMP 'vapor-setup.stderr.txt'
+            Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
+            $process = Start-Process -FilePath $setup -ArgumentList $Arguments -Wait -PassThru `
+              -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+            $output = @()
+            if (Test-Path -LiteralPath $stdoutPath) { $output += Get-Content -LiteralPath $stdoutPath }
+            if (Test-Path -LiteralPath $stderrPath) { $output += Get-Content -LiteralPath $stderrPath }
+            return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $output }
+          }
+          $installResult = Invoke-VaporSetup @('install', '--root', $requestedRoot, '--channel', 'stable', '--print-root-file', $requestedRootFile)
+          $installOutput = $installResult.Output
+          $rootMode = $installResult.ExitCode -eq 0
+          if (-not $rootMode -and ($installOutput -join "`n") -match "(?i)(unexpected argument|unknown (argument|option)|unrecognized (argument|option)).*--root") {
+            # The currently published stable bootstrap may predate the
+            # explicit-root CLI. Fall back only for that known compatibility
+            # case. Older setup releases use this environment override for
+            # their managed-data root; it keeps this compatibility install
+            # isolated under RUNNER_TEMP instead of scattering files under
+            # the hosted user's profile.
+            $env:VAPOR_USER_DATA_ROOT = $requestedRoot
+            $env:VAPOR_ROOT = $requestedRoot
+            $installResult = Invoke-VaporSetup @('install', '--channel', 'stable', '--print-root-file', $requestedRootFile)
+            $installOutput = $installResult.Output
+            if ($installResult.ExitCode -ne 0 -and ($installOutput -join "`n") -match "(?i)(unexpected argument|unknown (argument|option)|unrecognized (argument|option)).*--print-root-file") {
+              $installResult = Invoke-VaporSetup @('install', '--channel', 'stable')
+              $installOutput = $installResult.Output
+            }
+          }
+          Write-Host "Vapor bootstrap install output:"
+          $installOutput | ForEach-Object { Write-Host $_ }
+          if ($installResult.ExitCode -ne 0) { $installOutput | Write-Error; throw "Vapor setup installation failed with exit code $($installResult.ExitCode)" }
+          if ($rootMode) {
+            "VAPOR_ROOT=$requestedRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            $env:VAPOR_ROOT = $requestedRoot
+          }
+          $bootstrapVersion = (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'vapor-bootstrap-version.txt') -Raw).Trim()
+          $vaporHome = ''
+          if ((Test-Path -LiteralPath $requestedRootFile -PathType Leaf) -and (Get-Item -LiteralPath $requestedRootFile).Length -gt 0) {
+            $vaporHome = (Get-Content -LiteralPath $requestedRootFile -Raw).Trim()
+          }
+          $targetBin = ''
+          $installer = ''
+          if (-not [string]::IsNullOrWhiteSpace($vaporHome) -and (Test-Path -LiteralPath $vaporHome -PathType Container)) {
+            $binRoot = Join-Path $vaporHome 'bin'
+            foreach ($targetDirectory in (Get-ChildItem -LiteralPath $binRoot -Directory -ErrorAction SilentlyContinue)) {
+              $candidateInstaller = Join-Path $targetDirectory.FullName 'vapor-installer.exe'
+              if (Test-Path -LiteralPath $candidateInstaller -PathType Leaf) {
+                $installer = $candidateInstaller
+                $targetBin = $targetDirectory.FullName
+                break
+              }
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($installer)) {
+            # GUI-subsystem setup builds do not write to stdout. Older signed
+            # releases also predate --print-root-file, so search only their
+            # small, known application-release roots (never source or caches).
+            $appRoots = @(
+              (Join-Path $requestedRoot 'apps/vapor'),
+              (Join-Path $env:LOCALAPPDATA 'Vapor\apps\vapor'),
+              (Join-Path $env:LOCALAPPDATA 'GHF Studios\Vapor\apps\vapor'),
+              (Join-Path $env:LOCALAPPDATA 'Programs\Vapor\apps\vapor'),
+              (Join-Path $HOME 'Vapor\user-data\apps\vapor'),
+              (Join-Path $HOME '.local\share\vapor\apps\vapor')
+            )
+            foreach ($appRoot in $appRoots) {
+              if (-not (Test-Path -LiteralPath $appRoot -PathType Container)) { continue }
+              $matches = Get-ChildItem -LiteralPath $appRoot -Filter 'vapor-installer.exe' -File -Recurse -ErrorAction SilentlyContinue
+              foreach ($match in $matches) {
+                $candidateTarget = $match.Directory.FullName
+                $candidateBin = Split-Path -Parent $candidateTarget
+                $candidateRelease = Split-Path -Parent $candidateBin
+                if ((Split-Path -Leaf $candidateRelease) -ne $bootstrapVersion) { continue }
+                $vaporHome = $candidateRelease
+                $targetBin = $candidateTarget
+                $installer = $match.FullName
+                break
+              }
+              if (-not [string]::IsNullOrWhiteSpace($installer)) { break }
+            }
+          }
+          if ([string]::IsNullOrWhiteSpace($installer)) {
+            Write-Host "Vapor bootstrap path diagnostics (root mode: $rootMode):"
+            Write-Host "Requested root: $requestedRoot"
+            Write-Host "Root-file path: $requestedRootFile"
+            Write-Host "Root-file exists: $(Test-Path -LiteralPath $requestedRootFile -PathType Leaf)"
+            if (Test-Path -LiteralPath $requestedRootFile -PathType Leaf) {
+              Write-Host "Root-file contents: '$((Get-Content -LiteralPath $requestedRootFile -Raw).Trim())'"
+            }
+            Write-Host "Installer candidates under the reported root:"
+            if (-not [string]::IsNullOrWhiteSpace($vaporHome) -and (Test-Path -LiteralPath $vaporHome -PathType Container)) {
+              Write-Host "Reported Vapor root: $vaporHome"
+              $reportedBin = Join-Path $vaporHome 'bin'
+              if (Test-Path -LiteralPath $reportedBin -PathType Container) {
+                Get-ChildItem -LiteralPath $reportedBin -Force | ForEach-Object { Write-Host "  $($_.FullName) [$($_.Mode)]" }
+                Get-ChildItem -LiteralPath $reportedBin -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                  Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.FullName) [$($_.Mode)]" }
+                }
+              } else {
+                Write-Host "  No bin directory at $reportedBin"
+              }
+            } else {
+              Write-Host 'No valid root was reported by setup.'
+            }
+            foreach ($appRoot in @(
+              (Join-Path $requestedRoot 'apps/vapor'),
+              (Join-Path $env:LOCALAPPDATA 'Vapor\apps\vapor'),
+              (Join-Path $env:LOCALAPPDATA 'GHF Studios\Vapor\apps\vapor'),
+              (Join-Path $env:LOCALAPPDATA 'Programs\Vapor\apps\vapor'),
+              (Join-Path $HOME 'Vapor\user-data\apps\vapor'),
+              (Join-Path $HOME '.local\share\vapor\apps\vapor')
+            )) {
+              Write-Host "Known app root: $appRoot; exists: $(Test-Path -LiteralPath $appRoot -PathType Container)"
+              if (Test-Path -LiteralPath $appRoot -PathType Container) {
+                Get-ChildItem -LiteralPath $appRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  version: $($_.Name)" }
+              }
+            }
+            $installText = $installOutput -join [Environment]::NewLine
+            if (-not [string]::IsNullOrWhiteSpace($installText)) { Write-Host "Captured installer output: $installText" }
+            throw "Vapor setup did not install release $bootstrapVersion in the selected or supported legacy app roots."
+          }
+          "VAPOR_HOME=$vaporHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VAPOR_PLATFORM_SOURCE=$HOME\Vapor\sources\Vapor-Platform-Server" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $targetBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $installer toolchain install
+          if ($LASTEXITCODE -ne 0) { throw 'Vapor-managed toolchain installation failed' }
+          & $installer superworkspace create
+          if ($LASTEXITCODE -ne 0) { throw 'Vapor Superworkspace creation failed' }
+
+          $helper = Join-Path $env:RUNNER_TEMP 'vapor-git-credential.ps1'
+          @'
+          param([string]$Operation)
+          $inputText = [Console]::In.ReadToEnd()
+          $protocol = [regex]::Match($inputText, '(?m)^protocol=(.*)$').Groups[1].Value
+          $hostName = [regex]::Match($inputText, '(?m)^host=(.*)$').Groups[1].Value
+          $path = [regex]::Match($inputText, '(?m)^path=(.*)$').Groups[1].Value
+          if ($Operation -eq 'get' -and $protocol -eq 'https' -and $hostName -eq 'github.com' -and $path.StartsWith('GHF-Studios/')) {
+            "username=x-access-token"
+            "password=$env:VAPOR_SOURCE_READ_TOKEN"
+          }
+          '@ | Set-Content -Path $helper -Encoding ascii
+          $helperCommand = "!powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$($helper -replace '\\','/')`""
+          # Vapor's Git provider inherits Git's process-local environment config.
+          $env:GIT_TERMINAL_PROMPT = '0'
+          $env:GIT_CONFIG_COUNT = '2'
+          $env:GIT_CONFIG_KEY_0 = 'credential.https://github.com.useHttpPath'
+          $env:GIT_CONFIG_VALUE_0 = 'true'
+          $env:GIT_CONFIG_KEY_1 = 'credential.helper'
+          $env:GIT_CONFIG_VALUE_1 = $helperCommand
+          $gitProvider = (Get-Command git.exe -ErrorAction Stop).Source
+          if (-not (Test-Path -LiteralPath $gitProvider -PathType Leaf)) { throw "Git provider executable is missing: $gitProvider" }
+          $env:VAPOR_GIT = $gitProvider
+          "VAPOR_GIT=$gitProvider" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $installer source clone Vapor-Platform-Server --revision $env:PLATFORM_REVISION
+          if ($LASTEXITCODE -ne 0) { throw 'Vapor-managed Platform source clone failed' }
+          if (-not (Test-Path "$HOME\Vapor\sources\Vapor-Platform-Server\Workspace.vapor.toml")) { throw 'Vapor source checkout is missing its workspace manifest' }
+
+      - name: Run Windows recovery checks from the Vapor source checkout
         shell: pwsh
-        run: ./deploy/tests/test_usb_backup_task.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location "$env:VAPOR_PLATFORM_SOURCE"
+          python -m unittest discover -s deploy/tests -p 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { throw 'Deployment helper tests failed' }
+          ./deploy/tests/test_backup_to_usb.ps1
+          ./deploy/tests/test_backup_state_only_to_usb.ps1
+          ./deploy/tests/test_usb_backup_task.ps1

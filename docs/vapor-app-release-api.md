@@ -53,20 +53,17 @@ signed setup record identifies the website-distributed `vapor-setup` binary;
 that binary installs only the signed application archive. The manifest is not rewritten or
 re-serialized by the server.
 
-Schema 2 adds `managed_git`: its independent SemVer tool version and matching
-platform plus signed `artifact`, `source`, and `notices` records, each with the
-same `url`, `size`, and lowercase `sha256` shape. Preparation emits schema 2
-only when all three Git inputs are explicitly supplied; it does not build Git
-or change the default release pipeline. Publication requires every declared
-file, verifies all three hashes and sizes before promotion, and installs them
-before advancing the channel pointer. Stable history only advertises schema-2
-releases when all three payload files are present.
+Schema 2 was used for a managed-Git payload and is retired. New preparation
+does not accept Git inputs, and publishing rejects legacy Git fields or files.
+Older signed schema-2 manifests remain readable for compatibility, but clients
+ignore their Git payload metadata. Vapor now requires compatible system Git
+for Developer setup and leaves system-wide installation to the host package
+manager.
 
 Schema 3 adds `managed_openssh`, with the exact upstream version label,
 platform, and signed `artifact`, `source`, and `notices` records. OpenSSH's
 version is an opaque upstream label (for example `10.6p2`), not SemVer. A
-schema-3 release requires all three OpenSSH assets and may include the
-schema-2 `managed_git` record when available. Core and Installer verify the
+schema-3 release requires all three OpenSSH assets. Core and Installer verify the
 same immutable records before Vapor installs OpenSSH under User Data. The
 provider uses the signed archive; the separate source and notices assets
 preserve the upstream source and redistribution notices for the release.
@@ -90,20 +87,24 @@ origin, so bundle preparation rejects a different public origin. It also
 rejects unsafe archive paths, links and special files, oversized packages, and
 obvious Mad Max executable/install-directory entries before signing.
 
-The completed bundle is transferred to the VPS. On the VPS,
-`deploy/scripts/publish-vapor-release-bundle.sh` accepts the bundle, matching
-public key, and expected client key id. It checks the manifest, artifact
-hash/size, key id, and signature, then atomically installs the immutable version
-and updates the channel pointer last. It refuses to overwrite an existing
-version. The public key is safe to store on the VPS; the private signing key is
-not.
+The completed bundles are transferred together to the VPS.
+`deploy/scripts/publish-vapor-release-pair.sh` accepts both platform bundles,
+the matching public key, and expected client key id. It checks each manifest,
+artifact hash/size, key id, and signature, then installs both immutable release
+directories before atomically replacing `channels/stable/active.version`.
+The Artifact API resolves both stable platform feeds from that one pointer, so
+a failed or interrupted second-platform install leaves the previous pair
+active. Replaying the same signed candidate is safe; a different payload cannot
+overwrite an immutable version. The public key is safe to store on the VPS; the
+private signing key is not.
 
 Example operator flow:
 
 ```text
-bash deploy/scripts/prepare-vapor-release-bundle.sh vapor.tar.gz 0.5.0 stable windows-x86_64 0.5.0 vapor-release-2026 private-ed25519.pem /tmp/vapor-release-0.5.0
-# Transfer that prepared folder to the VPS through your approved secure method.
-VAPOR_UPDATES_ROOT=/var/lib/vapor-server/updates bash deploy/scripts/publish-vapor-release-bundle.sh /path/to/vapor-release-0.5.0 public-ed25519.pem vapor-release-2026
+# CI prepares and signs one Linux bundle and one Windows bundle at the same
+# version, verifies both on their native runners, then sends them together.
+tar -C /path/to/signed-candidates -czf - linux-x86_64 windows-x86_64 \
+  | ssh vapor-release-publisher@vapor.ghf-studios.site "publish stable-pair"
 ```
 
 Use a private-key file kept outside the repository and VPS. The key id must
@@ -111,31 +112,27 @@ match a public key trusted by the client build. Release preparation does not
 build Vapor; it packages a previously built archive, which must contain Vapor
 only and no Mad Max game files or extracted game content.
 
-The current Vapor-Client feature branch contains the standalone Windows/Linux
-GUI bootstrap and CLI lifecycle. The Installer pins the production Ed25519
-public key, verifies the exact signed manifest, checks archive size and
-SHA-256, downloads over HTTPS, rejects unsafe archive entries, stages immutable
-versions, and atomically activates or repairs them. The `vapor-setup` binary
-opens the GUI without arguments and accepts `install [--channel stable]` for
-headless automation through the same signed acquisition path. The GUI
-workspace compiled through Vapor-managed Linux and Windows release builds; the
-staged Linux binary's help output includes the headless command. Vapor-managed
-Linux and Windows application archives have been assembled and signed locally,
-and the publish script accepted both against isolated temporary storage. No
-signed release is published on Artifact yet, so the live feed and clean-machine
-bootstrap have not been exercised. The Client now contains a default-branch
-release workflow and restricted publication receiver/provisioning scripts;
-the first live seed release and server/GitHub credential setup remain pending.
+The Vapor Client publishes immutable signed Linux and Windows bundles under a
+shared pre-alpha release sequence. The release workflow is configured to run
+for each default-branch commit and to publish only after both native platform
+install, repair, and uninstall gates pass. Existing live releases are Windows
+`0.5.0-pre-alpha-0.1.5` and Linux `0.5.0-pre-alpha-0.1.4`; the next paired
+candidate is `0.5.0-pre-alpha-0.1.6`. Local file deployment does not mint a
+signed release identity, so an installed `.1.1` label changes only after the
+signed stable updater installs a newer published bundle.
 
 ## Restricted CI publication
 
-The default-branch Vapor release workflow streams one prepared bundle over SSH
-to `deploy/scripts/vapor-release-publish-receiver.sh`. It does not use an
-upload API, SCP, a general-purpose deploy key, or a shell account with arbitrary
-commands. The receiver accepts only `publish linux-x86_64` or
-`publish windows-x86_64`, rejects links, special files, unexpected paths,
-duplicate entries, and incomplete bundles, then delegates signature and
-artifact validation to the existing publisher.
+The default-branch Vapor release workflow automatically prepares a release for
+each `main` commit and publishes it only after the Linux and Windows native
+build, signed-install, repair, and uninstall gates pass. It advances the pinned
+pre-alpha patch version once for the pair. The workflow streams both prepared
+bundles together over SSH to `deploy/scripts/vapor-release-publish-receiver.sh`.
+It does not use an upload API, SCP, a general-purpose deploy key, or a shell
+account with arbitrary commands. The receiver accepts only `publish stable-pair`,
+rejects links, special files, unexpected paths, mismatched versions, duplicate
+entries, and incomplete bundles, then delegates signature and artifact
+validation to the paired publisher.
 
 Provision the dedicated account and forced-command key after deploying the
 receiver and publisher scripts:
@@ -169,19 +166,17 @@ Cargo build, staging, and output-root discovery go through Vapor.
 
 ## Operator-managed storage
 
-`VAPOR_UPDATES_ROOT` defaults to `/var/lib/vapor-server/updates`. No upload or
-publish route exists. The operator script stages the verified, signed bundle
-into this tree and atomically updates a channel pointer:
+`VAPOR_UPDATES_ROOT` defaults to `/srv/vapor-storage/artifact`. No upload or
+publish route exists. The publisher stages both verified signed bundles into
+this tree and atomically updates the shared stable pointer:
 
 ```text
-channels/{channel}/{platform}.version
+channels/stable/active.version
+channels/stable/{platform}.version # compatibility/inventory mirror
 releases/{version}/{platform}/manifest.json
 releases/{version}/{platform}/manifest.json.sig
 releases/{version}/{platform}/vapor.tar.gz
 releases/{version}/{platform}/vapor-setup[.exe]
-releases/{version}/{platform}/git.tar.gz             # optional, schema 2
-releases/{version}/{platform}/git-source.tar.gz      # optional, schema 2
-releases/{version}/{platform}/git-notices.tar.gz     # optional, schema 2
 releases/{version}/{platform}/openssh.tar.gz         # required, schema 3
 releases/{version}/{platform}/openssh-source.tar.gz  # required, schema 3
 releases/{version}/{platform}/openssh-notices.tar.gz # required, schema 3

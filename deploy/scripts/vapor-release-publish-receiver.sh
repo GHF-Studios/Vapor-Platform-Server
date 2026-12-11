@@ -1,27 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Forced-command receiver for the CI release key. The SSH client supplies one
-# compressed bundle on stdin and only the platform selector as its command.
+# Forced-command receiver for the CI release key. One stream carries both
+# signed candidates; the stable channel is activated only after both are ready.
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "error: release receiver must run as root through its dedicated sudo rule" >&2
   exit 1
 fi
-
-case "${SSH_ORIGINAL_COMMAND:-}" in
-  "publish linux-x86_64") platform=linux-x86_64 ;;
-  "publish windows-x86_64") platform=windows-x86_64 ;;
-  *) echo "error: allowed command is publish linux-x86_64 or publish windows-x86_64" >&2; exit 2 ;;
-esac
+if [[ "${SSH_ORIGINAL_COMMAND:-}" != "publish stable-pair" ]]; then
+  echo "error: allowed command is publish stable-pair" >&2
+  exit 2
+fi
 
 checkout="${VAPOR_PLATFORM_CHECKOUT:-/opt/vapor-platform-server}"
-publisher="$checkout/deploy/scripts/publish-vapor-release-bundle.sh"
+pair_publisher="$checkout/deploy/scripts/publish-vapor-release-pair.sh"
 public_key="${VAPOR_RELEASE_PUBLIC_KEY:-/etc/vapor-server/release-keys/vapor-release-2026-11-24.pem}"
-key_id=vapor-release-2026-11-24
-updates_root="${VAPOR_UPDATES_ROOT:-/var/lib/vapor-server/updates}"
+updates_root="${VAPOR_UPDATES_ROOT:-/srv/vapor-storage/artifact}"
 export VAPOR_UPDATES_ROOT="$updates_root"
-if [[ ! -f "$publisher" || -L "$publisher" || ! -f "$public_key" || -L "$public_key" ]]; then
-  echo "error: deployed publisher or trusted release public key is unavailable" >&2
+if [[ ! -f "$pair_publisher" || -L "$pair_publisher" || ! -f "$public_key" || -L "$public_key" ]]; then
+  echo "error: deployed paired publisher or trusted release public key is unavailable" >&2
   exit 1
 fi
 
@@ -31,7 +28,7 @@ chmod 0700 "$stage"
 cleanup() { rm -rf -- "$stage"; }
 trap cleanup EXIT
 
-validator="$stage/validate-bundle.py"
+validator="$stage/validate-pair.py"
 cat > "$validator" <<'PY'
 import os
 import re
@@ -40,15 +37,13 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 root = Path(sys.argv[1])
-platform = sys.argv[2]
-expected_setup = "vapor-setup.exe" if platform == "windows-x86_64" else "vapor-setup"
+platforms = ("linux-x86_64", "windows-x86_64")
+setups = {"linux-x86_64": "vapor-setup", "windows-x86_64": "vapor-setup.exe"}
 version_pattern = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
-files = set()
-directories = set()
-version = None
+files = {p: set() for p in platforms}
+directories = {p: set() for p in platforms}
+versions = {}
 total = 0
-max_total = 8 * 1024 * 1024 * 1024
-max_entries = 32
 entries = 0
 
 try:
@@ -59,8 +54,8 @@ except tarfile.TarError as error:
 with archive:
     for member in archive:
         entries += 1
-        if entries > max_entries:
-            sys.exit("error: incoming release bundle contains too many entries")
+        if entries > 64:
+            sys.exit("error: paired release bundle contains too many entries")
         name = member.name
         while name.startswith("./"):
             name = name[2:]
@@ -73,59 +68,59 @@ with archive:
             sys.exit(f"error: bundle contains an unsafe path: {member.name!r}")
         if not (member.isdir() or member.isfile()) or member.issym() or member.islnk():
             sys.exit(f"error: bundle contains a link or special file: {member.name!r}")
-        normalized = "/".join(path.parts)
-        if member.isdir():
-            if normalized in directories:
-                sys.exit(f"error: bundle repeats directory: {normalized}")
-            directories.add(normalized)
-            if normalized not in {"channels", "channels/stable", "releases"} and not re.fullmatch(r"releases/[^/]+(?:/[^/]+)?", normalized):
-                sys.exit(f"error: unexpected bundle directory: {normalized}")
+        if path.parts[0] not in platforms:
+            sys.exit(f"error: bundle contains an unexpected top-level path: {member.name!r}")
+        platform = path.parts[0]
+        if len(path.parts) == 1:
+            if not member.isdir():
+                sys.exit("error: platform root must be a directory")
             continue
-        if normalized in files:
-            sys.exit(f"error: bundle repeats file: {normalized}")
+        relative = PurePosixPath(*path.parts[1:])
+        normalized = "/".join(relative.parts)
+        if member.isdir():
+            if normalized in directories[platform]:
+                sys.exit(f"error: bundle repeats directory: {platform}/{normalized}")
+            directories[platform].add(normalized)
+            if normalized not in {"channels", "channels/stable", "releases"} and not re.fullmatch(r"releases/[^/]+(?:/[^/]+)?", normalized):
+                sys.exit(f"error: unexpected bundle directory: {platform}/{normalized}")
+            continue
+        if normalized in files[platform]:
+            sys.exit(f"error: bundle repeats file: {platform}/{normalized}")
         if normalized == f"channels/stable/{platform}.version":
-            destination = root / normalized
+            destination = root / platform / normalized
         elif normalized.startswith("releases/"):
-            parts = path.parts
+            parts = relative.parts
             if len(parts) != 4 or parts[2] != platform or not version_pattern.fullmatch(parts[1]):
-                sys.exit(f"error: bundle release path does not match {platform}: {normalized}")
-            if version is not None and version != parts[1]:
-                sys.exit("error: bundle contains more than one release version")
-            version = parts[1]
-            allowed_release_files = {
-                "manifest.json",
-                "manifest.json.sig",
-                "vapor.tar.gz",
-                expected_setup,
-                "openssh.tar.gz",
-                "openssh-source.tar.gz",
-                "openssh-notices.tar.gz",
-            }
-            if parts[3] not in allowed_release_files:
-                sys.exit(f"error: bundle contains an unexpected release file: {normalized}")
-            destination = root / normalized
+                sys.exit(f"error: release path does not match {platform}: {normalized}")
+            if platform in versions and versions[platform] != parts[1]:
+                sys.exit(f"error: {platform} bundle contains multiple versions")
+            versions[platform] = parts[1]
+            if parts[3] not in {"manifest.json", "manifest.json.sig", "vapor.tar.gz", setups[platform], "openssh.tar.gz", "openssh-source.tar.gz", "openssh-notices.tar.gz"}:
+                sys.exit(f"error: unexpected release file: {normalized}")
+            destination = root / platform / normalized
         else:
-            sys.exit(f"error: bundle contains an unexpected file: {normalized}")
-        max_file = 8 * 1024 * 1024 * 1024
+            sys.exit(f"error: unexpected bundle file: {platform}/{normalized}")
+
+        maximum = 8 * 1024**3
         if normalized.endswith("manifest.json"):
-            max_file = 64 * 1024
+            maximum = 64 * 1024
         elif normalized.endswith("manifest.json.sig"):
-            max_file = 128
+            maximum = 128
         elif normalized.endswith(".version"):
-            max_file = 256
-        elif normalized.endswith("vapor-setup") or normalized.endswith("vapor-setup.exe"):
-            max_file = 256 * 1024 * 1024
-        elif normalized.endswith("openssh.tar.gz"):
-            max_file = 512 * 1024 * 1024
-        elif normalized.endswith("openssh-source.tar.gz"):
-            max_file = 128 * 1024 * 1024
-        elif normalized.endswith("openssh-notices.tar.gz"):
-            max_file = 8 * 1024 * 1024
-        if member.size < 0 or member.size > max_file:
-            sys.exit(f"error: bundle file size is outside policy: {normalized}")
+            maximum = 256
+        elif normalized.endswith(("vapor-setup", "vapor-setup.exe")):
+            maximum = 512 * 1024**2
+        elif normalized.endswith("/openssh.tar.gz"):
+            maximum = 512 * 1024**2
+        elif normalized.endswith("/openssh-source.tar.gz"):
+            maximum = 128 * 1024**2
+        elif normalized.endswith("/openssh-notices.tar.gz"):
+            maximum = 8 * 1024**2
+        if member.size < 0 or member.size > maximum:
+            sys.exit(f"error: file size is outside policy: {platform}/{normalized}")
         total += member.size
-        if total > max_total:
-            sys.exit("error: incoming release bundle exceeds the size limit")
+        if total > 16 * 1024**3:
+            sys.exit("error: paired release bundle exceeds the size limit")
         destination.parent.mkdir(parents=True, exist_ok=True)
         source = archive.extractfile(member)
         if source is None:
@@ -139,38 +134,36 @@ with archive:
                 output.write(block)
                 remaining -= len(block)
         os.chmod(destination, 0o600)
-        files.add(normalized)
+        files[platform].add(normalized)
 
-if version is None:
-    sys.exit("error: release bundle contains no platform archive")
-release_root = f"releases/{version}/{platform}"
-required_files = {
-    f"channels/stable/{platform}.version",
-    f"{release_root}/manifest.json",
-    f"{release_root}/manifest.json.sig",
-    f"{release_root}/vapor.tar.gz",
-    f"{release_root}/{expected_setup}",
-}
-managed_openssh_files = {
-    f"{release_root}/openssh.tar.gz",
-    f"{release_root}/openssh-source.tar.gz",
-    f"{release_root}/openssh-notices.tar.gz",
-}
-if files not in (required_files, required_files | managed_openssh_files):
-    sys.exit(f"error: bundle file set is incomplete or unexpected: {sorted(files ^ required_files)}")
-expected_directories = {
-    "channels",
-    "channels/stable",
-    "releases",
-    f"releases/{version}",
-    f"releases/{version}/{platform}",
-}
-if directories != expected_directories:
-    sys.exit(f"error: bundle directory set is incomplete or unexpected: {sorted(directories ^ expected_directories)}")
-pointer = (root / f"channels/stable/{platform}.version").read_text().strip()
-if pointer != version:
-    sys.exit("error: stable pointer does not match the immutable release version")
+for platform in platforms:
+    version = versions.get(platform)
+    if version is None:
+        sys.exit(f"error: {platform} bundle has no release archive")
+    release_prefix = f"releases/{version}/{platform}/"
+    openssh_assets = {release_prefix + "openssh.tar.gz", release_prefix + "openssh-source.tar.gz", release_prefix + "openssh-notices.tar.gz"}
+    present = files[platform] & openssh_assets
+    if present and present != openssh_assets:
+        sys.exit(f"error: {platform} managed OpenSSH asset trio is incomplete")
+    expected_files = {
+        f"channels/stable/{platform}.version",
+        f"releases/{version}/{platform}/manifest.json",
+        f"releases/{version}/{platform}/manifest.json.sig",
+        f"releases/{version}/{platform}/vapor.tar.gz",
+        f"releases/{version}/{platform}/{setups[platform]}",
+    } | present
+    if files[platform] != expected_files:
+        sys.exit(f"error: {platform} file set is incomplete or unexpected: {sorted(files[platform] ^ expected_files)}")
+    expected_dirs = {"channels", "channels/stable", "releases", f"releases/{version}", f"releases/{version}/{platform}"}
+    if directories[platform] != expected_dirs:
+        sys.exit(f"error: {platform} directory set is incomplete or unexpected: {sorted(directories[platform] ^ expected_dirs)}")
+    pointer = (root / platform / f"channels/stable/{platform}.version").read_text().strip()
+    if pointer != version:
+        sys.exit(f"error: {platform} pointer does not match its release version")
+
+if versions[platforms[0]] != versions[platforms[1]]:
+    sys.exit("error: Linux and Windows signed candidates must have the same version")
 PY
 
-python3 "$validator" "$stage" "$platform"
-bash "$publisher" "$stage" "$public_key" "$key_id"
+python3 "$validator" "$stage"
+bash "$pair_publisher" "$stage" "$public_key" vapor-release-2026-11-24

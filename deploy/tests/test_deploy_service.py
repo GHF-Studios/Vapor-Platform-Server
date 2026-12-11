@@ -89,6 +89,13 @@ class FakeRunner:
 
 
 class DeployServiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests verify deploy sequencing, not privileged Unix group
+        # ownership. Keep them runnable in restricted local/container users.
+        patcher = mock.patch.dict(DEPLOY.update_target.__globals__, {"grp": None})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_health_check_retries_transient_startup_connection_failure(self) -> None:
         class StartingRunner:
             def __init__(self) -> None:
