@@ -23,6 +23,11 @@ jobs:
     env:
       VAPOR_SOURCE_READ_TOKEN: ${{ secrets.VAPOR_SOURCE_READ_TOKEN || github.token }}
     steps:
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Verify signed Vapor bootstrap, install its toolchain, and clone this revision through Vapor
         shell: bash
         env:
@@ -307,20 +312,40 @@ jobs:
             $vaporHomeCandidates.Add((Get-Content -LiteralPath $installedRootFile -Raw).Trim())
           }
           # Stable setup versions in the feed predate --print-root-file and
-          # have used both the old Vapor/user-data tree and LocalAppData.
+          # have used more than one per-user root and Windows target triple.
+          # Probe only versioned release folders; don't recurse through source
+          # checkouts, tools, or caches.
+          $vaporHomeCandidates = [System.Collections.Generic.List[string]]::new()
+          if ((Test-Path -LiteralPath $installedRootFile -PathType Leaf) -and (Get-Item -LiteralPath $installedRootFile).Length -gt 0) {
+            $vaporHomeCandidates.Add((Get-Content -LiteralPath $installedRootFile -Raw).Trim())
+          }
           $vaporHomeCandidates.Add((Join-Path $env:LOCALAPPDATA "Vapor\apps\vapor\releases\$bootstrapVersion"))
+          $vaporHomeCandidates.Add((Join-Path $env:LOCALAPPDATA "GHF Studios\Vapor\apps\vapor\releases\$bootstrapVersion"))
+          $vaporHomeCandidates.Add((Join-Path $env:LOCALAPPDATA "Programs\Vapor\apps\vapor\releases\$bootstrapVersion"))
           $vaporHomeCandidates.Add((Join-Path $HOME "Vapor\user-data\apps\vapor\releases\$bootstrapVersion"))
+          $vaporHomeCandidates.Add((Join-Path $HOME ".local\share\vapor\apps\vapor\releases\$bootstrapVersion"))
+          $vaporHomeCandidates = @($vaporHomeCandidates | Select-Object -Unique)
           $vaporHome = ''
+          $targetBin = ''
+          $installer = ''
           foreach ($candidate in $vaporHomeCandidates) {
-            $candidateInstaller = Join-Path $candidate 'bin\x86_64-pc-windows-gnullvm\vapor-installer.exe'
-            if ((Split-Path -Leaf $candidate) -eq $bootstrapVersion -and (Test-Path -LiteralPath $candidateInstaller -PathType Leaf)) {
-              $vaporHome = $candidate
+            if ((Split-Path -Leaf $candidate) -ne $bootstrapVersion) { continue }
+            $binRoot = Join-Path $candidate 'bin'
+            if (-not (Test-Path -LiteralPath $binRoot -PathType Container)) { continue }
+            foreach ($targetDirectory in (Get-ChildItem -LiteralPath $binRoot -Directory -ErrorAction SilentlyContinue)) {
+              $candidateInstaller = Join-Path $targetDirectory.FullName 'vapor-installer.exe'
+              if (Test-Path -LiteralPath $candidateInstaller -PathType Leaf) {
+                $installer = $candidateInstaller
+                $targetBin = $targetDirectory.FullName
+                $vaporHome = $candidate
+                break
+              }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($vaporHome)) {
               break
             }
           }
-          if ([string]::IsNullOrWhiteSpace($vaporHome)) { throw "Vapor setup did not install the verified release under any reported or supported legacy root: $($vaporHomeCandidates -join ', ')" }
-          $targetBin = Join-Path $vaporHome 'bin\x86_64-pc-windows-gnullvm'
-          $installer = Join-Path $targetBin 'vapor-installer.exe'
+          if ([string]::IsNullOrWhiteSpace($vaporHome)) { throw "Vapor setup did not install release $bootstrapVersion under any supported per-user location. Searched: $($vaporHomeCandidates -join ', ')" }
           "VAPOR_HOME=$vaporHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "VAPOR_PLATFORM_SOURCE=$HOME\Vapor\sources\Vapor-Platform-Server" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $targetBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
