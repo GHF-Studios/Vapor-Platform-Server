@@ -21,6 +21,17 @@ if [ -n "$(git -C "${ATLAS_REPO}" status --porcelain)" ]; then
   exit 1
 fi
 
+if [ ! -f "${ATLAS_REPO}/tools/atlas.py" ]; then
+  if [ -L "${CURRENT_LINK}" ] \
+    && [ -s "${CURRENT_LINK}/index.html" ] \
+    && [ -s "${CURRENT_LINK}/atlas.json" ]; then
+    echo "atlas: pinned source is documentation-only; retaining the last published site"
+    exit 0
+  fi
+  echo "error: Atlas source has no static-site builder and no previously published site to retain" >&2
+  exit 1
+fi
+
 install -d -o root -g root -m 0755 "${VAPOR_ATLAS_WEB_ROOT}"
 install -d -o root -g root -m 0755 "${RELEASES_DIR}"
 SOURCE_REVISION="$(git -C "${ATLAS_REPO}" rev-parse --verify 'HEAD^{commit}')"
