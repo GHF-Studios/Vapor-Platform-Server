@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import unittest
 
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 PREPARE = REPO_ROOT / "deploy/scripts/prepare-vapor-release-bundle.sh"
 
@@ -33,15 +34,23 @@ def bash_path(path: pathlib.Path, bash: str) -> str:
 
 
 class PrepareReleaseOpenSshTests(unittest.TestCase):
-    def test_managed_openssh_release_does_not_require_managed_git(self) -> None:
+    def test_managed_openssh_release_needs_no_git_payload(self) -> None:
         target = "x86_64-unknown-linux-gnu"
         required_runtime = (
-            "vapor-entrypoint", "vapor", "vapor-installer", "vapor-setup",
-            "vapor-gui", "vapor-client-service", "vapor-ide-host", "libsteam_api.so",
+            "vapor-entrypoint",
+            "vapor",
+            "vapor-installer",
+            "vapor-setup",
+            "vapor-gui",
+            "vapor-client-service",
+            "vapor-ide-host",
+            "libsteam_api.so",
         )
         with tempfile.TemporaryDirectory(prefix="vapor-release-openssh-") as temporary:
             root = pathlib.Path(temporary)
-            archive, key, output = root / "vapor.tar.gz", root / "release-key.pem", root / "bundle"
+            archive = root / "vapor.tar.gz"
+            key = root / "release-key.pem"
+            output = root / "bundle"
             app_manifest = root / "App.vapor.toml"
             app_manifest.write_text(
                 '[root]\nname = "vapor-client"\norganization = "ghf-studios"\n',
@@ -58,6 +67,7 @@ class PrepareReleaseOpenSshTests(unittest.TestCase):
                 path = root / name
                 path.write_bytes(b"fixture " + name.encode())
                 assets.append(path)
+
             subprocess.run(
                 ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(key)],
                 check=True,
@@ -65,18 +75,28 @@ class PrepareReleaseOpenSshTests(unittest.TestCase):
                 text=True,
             )
             bash = git_bash()
-            command = [
-                bash, bash_path(PREPARE, bash), bash_path(archive, bash),
-                "0.5.0-pre-alpha-0.1.2", "stable", "linux-x86_64", "0.5.0",
-                "vapor-release-test", bash_path(key, bash), bash_path(output, bash),
-                "https://vapor.ghf-studios.site/docs/", "", "", "", "", "10.6p2",
+            prepare_command = [
+                bash,
+                bash_path(PREPARE, bash),
+                bash_path(archive, bash),
+                    "0.5.0-pre-alpha-0.1.2",
+                    "stable",
+                    "linux-x86_64",
+                    "0.5.0",
+                    "vapor-release-test",
+                bash_path(key, bash),
+                bash_path(output, bash),
+                    "https://vapor.ghf-studios.site/docs/",
+                    "10.6p2",
                 *(bash_path(path, bash) for path in assets),
-            ]
-            result = subprocess.run(command, capture_output=True, text=True)
+                ]
+            result = subprocess.run(prepare_command, capture_output=True, text=True)
             self.assertEqual(
-                result.returncode, 0,
+                result.returncode,
+                0,
                 f"release bundle preparation failed:\n{result.stdout}\n{result.stderr}",
             )
+
             release = output / "releases/0.5.0-pre-alpha-0.1.2/linux-x86_64"
             manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["schema"], 3)

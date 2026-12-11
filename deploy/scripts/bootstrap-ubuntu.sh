@@ -82,6 +82,7 @@ apt-get install --yes \
   apt-transport-https \
   build-essential \
   ca-certificates \
+  cifs-utils \
   curl \
   debian-archive-keyring \
   debian-keyring \
@@ -169,6 +170,13 @@ VAPOR_BRANCH=${VAPOR_BRANCH}
 VAPOR_TOOLCHAIN_ROOT=${VAPOR_TOOLCHAIN_ROOT}
 VAPOR_CARGO_HOME=${VAPOR_CARGO_HOME}
 VAPOR_RUSTUP_HOME=${VAPOR_RUSTUP_HOME}
+VAPOR_STORAGE_BOX_HOST=${VAPOR_STORAGE_BOX_HOST}
+VAPOR_STORAGE_BOX_SHARE=${VAPOR_STORAGE_BOX_SHARE}
+VAPOR_STORAGE_BOX_USER=${VAPOR_STORAGE_BOX_USER}
+VAPOR_STORAGE_MOUNT=${VAPOR_STORAGE_MOUNT}
+VAPOR_STORAGE_CREDENTIALS=${VAPOR_STORAGE_CREDENTIALS}
+VAPOR_UPDATES_ROOT=${VAPOR_UPDATES_ROOT}
+VAPOR_BUILD_CACHE_ROOT=${VAPOR_BUILD_CACHE_ROOT}
 # Optional pre-DNS HTTP test host, for example a server IP address:
 # VAPOR_HTTP_FALLBACK_HOST="
 ensure_env_assignment \
@@ -191,6 +199,15 @@ ensure_env_assignment \
   "${VAPOR_CONFIG_DIR}/platform.env" \
   VAPOR_RUSTUP_HOME \
   "${VAPOR_RUSTUP_HOME}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_HOST "${VAPOR_STORAGE_BOX_HOST}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_SHARE "${VAPOR_STORAGE_BOX_SHARE}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_BOX_USER "${VAPOR_STORAGE_BOX_USER}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_MOUNT "${VAPOR_STORAGE_MOUNT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_STORAGE_CREDENTIALS "${VAPOR_STORAGE_CREDENTIALS}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_UPDATES_ROOT "${VAPOR_UPDATES_ROOT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_BUILD_CACHE_ROOT "${VAPOR_BUILD_CACHE_ROOT}"
+
+"${SCRIPT_DIR}/configure-storage-box.sh"
 
 install_secret_env "${VAPOR_CONFIG_DIR}/homepage.env" \
 "VAPOR_HOMEPAGE_BIND=127.0.0.1:7111"
@@ -232,10 +249,11 @@ VAPOR_REGISTRY_DB=${VAPOR_STATE_ROOT}/registry/registry.sqlite3"
 
 install_secret_env "${VAPOR_CONFIG_DIR}/artifact.env" \
 "VAPOR_ARTIFACT_BIND=127.0.0.1:7116
-VAPOR_UPDATES_ROOT=${VAPOR_STATE_ROOT}/updates"
+VAPOR_UPDATES_ROOT=${VAPOR_UPDATES_ROOT}"
+ensure_env_assignment "${VAPOR_CONFIG_DIR}/artifact.env" VAPOR_UPDATES_ROOT "${VAPOR_UPDATES_ROOT}"
 
 install_secret_env "${VAPOR_CONFIG_DIR}/build-cache.env" \
 "VAPOR_BUILD_CACHE_BIND=127.0.0.1:7117
-VAPOR_BUILD_CACHE_ROOT=${VAPOR_STATE_ROOT}/build-cache"
+VAPOR_BUILD_CACHE_ROOT=${VAPOR_BUILD_CACHE_ROOT}"
 
 bash "${SCRIPT_DIR}/configure-authorization.sh"

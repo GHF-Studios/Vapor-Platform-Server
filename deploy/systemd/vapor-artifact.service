@@ -1,6 +1,7 @@
 [Unit]
 Description=Vapor Artifact Server
-After=network-online.target
+After=network-online.target srv-vapor\x2dstorage.mount
+BindsTo=srv-vapor\x2dstorage.mount
 Wants=network-online.target
 
 [Service]
@@ -17,7 +18,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/vapor-server/updates
+ReadWritePaths=/srv/vapor-storage/artifact
 
 [Install]
 WantedBy=multi-user.target
