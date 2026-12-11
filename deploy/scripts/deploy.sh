@@ -262,7 +262,7 @@ VAPOR_UPDATES_ROOT="${VAPOR_STORAGE_MOUNT}/artifact"
 VAPOR_BUILD_CACHE_ROOT="${VAPOR_STORAGE_MOUNT}/build-cache"
 ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_UPDATES_ROOT "${VAPOR_UPDATES_ROOT}"
 ensure_env_assignment "${VAPOR_CONFIG_DIR}/platform.env" VAPOR_BUILD_CACHE_ROOT "${VAPOR_BUILD_CACHE_ROOT}"
-"${VAPOR_DEPLOY_ROOT}/deploy/scripts/configure-storage-box.sh"
+bash "${VAPOR_DEPLOY_ROOT}/deploy/scripts/configure-storage-box.sh"
 install_secret_env \
   "${VAPOR_CONFIG_DIR}/artifact.env" \
 "VAPOR_ARTIFACT_BIND=127.0.0.1:7116
