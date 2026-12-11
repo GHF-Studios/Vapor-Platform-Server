@@ -311,7 +311,12 @@ jobs:
           if (-not $rootMode -and $installOutput -match "(?i)(unexpected argument|unknown (argument|option)|unrecognized (argument|option)).*--root") {
             # The currently published stable bootstrap may predate the
             # explicit-root CLI. Fall back only for that known compatibility
-            # case, then use its reported path or inspect the app-release area.
+            # case. Older setup releases use this environment override for
+            # their managed-data root; it keeps this compatibility install
+            # isolated under RUNNER_TEMP instead of scattering files under
+            # the hosted user's profile.
+            $env:VAPOR_USER_DATA_ROOT = $requestedRoot
+            $env:VAPOR_ROOT = $requestedRoot
             $installOutput = & $setup install --channel stable --print-root-file $requestedRootFile 2>&1
             if ($LASTEXITCODE -ne 0 -and $installOutput -match "(?i)(unexpected argument|unknown (argument|option)|unrecognized (argument|option)).*--print-root-file") {
               $installOutput = & $setup install --channel stable 2>&1
