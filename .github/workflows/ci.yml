@@ -350,6 +350,7 @@ jobs:
             # releases also predate --print-root-file, so search only their
             # small, known application-release roots (never source or caches).
             $appRoots = @(
+              (Join-Path $requestedRoot 'apps/vapor'),
               (Join-Path $env:LOCALAPPDATA 'Vapor\apps\vapor'),
               (Join-Path $env:LOCALAPPDATA 'GHF Studios\Vapor\apps\vapor'),
               (Join-Path $env:LOCALAPPDATA 'Programs\Vapor\apps\vapor'),
