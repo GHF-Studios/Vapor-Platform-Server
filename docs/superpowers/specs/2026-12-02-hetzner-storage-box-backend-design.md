@@ -28,7 +28,7 @@ Move the growing Artifact release payloads and Build Cache snapshots off the sma
 - Platform deployment owns host mount configuration and service orchestration. Artifact and Build Cache remain separate services with their own roots.
 - Mount root: `/srv/vapor-storage`; service data roots: `/srv/vapor-storage/artifact` and `/srv/vapor-storage/build-cache`.
 - Storage Box credentials must be entered privately on the VPS and stored in a root-owned, mode-0600 credentials file. No password, SSH private key, or service secret enters Git, GitHub, or chat.
-- The dedicated local SSH key at `~/Vapor/keys/vapor-storage-box` is for optional SFTP/SSH access only. It does not authenticate SMB. CI continues to publish via the existing HTTPS Artifact API and receives no direct Storage Box credential.
+- The dedicated local SSH key at `<VAPOR_ROOT>/keys/vapor-storage-box` is for optional SFTP/SSH access only. It does not authenticate SMB. CI continues to publish via the existing HTTPS Artifact API and receives no direct Storage Box credential.
 - The mount must be required by the two systemd services and by the release publisher. The local mountpoint must not be a viable fallback write target.
 - Existing `/var/lib/vapor-server/updates` and `/var/lib/vapor-server/build-cache` contents are copied and verified before service roots switch. Retain the local copies until the remote-backed path is healthy; prune only after a successful recovery/export check.
 - Artifact releases and Build Cache snapshots are canonical on the Storage Box; hourly VPS state exports do not duplicate this bulk payload. Full recovery archives record that the same Storage Box must be reattached. A separate copy of the Storage Box itself is outside this host-recovery mechanism.
