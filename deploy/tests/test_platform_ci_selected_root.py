@@ -30,6 +30,7 @@ class PlatformCiSelectedRootTests(unittest.TestCase):
             "Invoke-VaporSetup @('install', '--root', $requestedRoot, '--channel', 'stable', '--print-root-file', $requestedRootFile)",
             '"VAPOR_ROOT=$requestedRoot"',
             "$sourceRoot = Join-Path $requestedRoot 'sources\\Vapor-Platform-Server'",
+            r"$vaporHome = $vaporHome -replace '^\\\\\?\\', ''",
             "Test-Path (Join-Path $sourceRoot 'Workspace.vapor.toml')",
         )
 

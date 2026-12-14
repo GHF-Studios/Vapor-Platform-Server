@@ -312,6 +312,7 @@ jobs:
           $bootstrapVersion = (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'vapor-bootstrap-version.txt') -Raw).Trim()
           if (-not (Test-Path -LiteralPath $requestedRootFile -PathType Leaf)) { throw 'Vapor setup did not report its installed release path' }
           $vaporHome = (Get-Content -LiteralPath $requestedRootFile -Raw).Trim()
+          $vaporHome = $vaporHome -replace '^\\\\\?\\', ''
           $expectedVaporHome = Join-Path $requestedRoot "apps\vapor\releases\$bootstrapVersion"
           if ([IO.Path]::GetFullPath($vaporHome).TrimEnd('\') -ne [IO.Path]::GetFullPath($expectedVaporHome).TrimEnd('\')) {
             throw "Vapor setup installed '$vaporHome' outside the selected root '$expectedVaporHome'"
