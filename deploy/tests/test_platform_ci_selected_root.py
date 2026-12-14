@@ -47,6 +47,14 @@ class PlatformCiSelectedRootTests(unittest.TestCase):
         present = [root for root in legacy_roots if root in workflow]
         self.assertFalse(present, f"legacy Vapor roots remain in CI: {present!r}")
 
+    def test_node_agent_package_is_written_directly_under_the_selected_root(self) -> None:
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+
+        self.assertIn(
+            'package_root="$VAPOR_ROOT/output/vapor-node-agent-package"', workflow
+        )
+        self.assertNotIn('data_root="$(dirname', workflow)
+
 
 if __name__ == "__main__":
     unittest.main()
