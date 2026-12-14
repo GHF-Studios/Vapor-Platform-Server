@@ -6,17 +6,6 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 
 VAPOR_CLI="${VAPOR_CLI:-vapor}"
 
-PACKAGES=(
-  .
-  Vapor-Homepage-Server
-  Vapor-Docs-Server
-  Vapor-Identity-Server
-  Vapor-Diagnostics-Server
-  Vapor-Registry-Server
-  Vapor-Artifact-Server
-  Vapor-Build-Cache-Server
-)
-
 echo "test: shell syntax"
 bash -n "${SCRIPT_DIR}"/*.sh
 
@@ -82,12 +71,7 @@ fi
 echo "test: state-bundle validator"
 python3 -m unittest discover   -s "${REPO_ROOT}/deploy/tests"   -p 'test_*.py'
 
-for package in "${PACKAGES[@]}"; do
-  echo "test: ${package}"
-
-  "${VAPOR_CLI}" sdk \
-    --workspace "${REPO_ROOT}/${package}" \
-    test
-done
+echo "test: Platform Cargo workspaces through the versioned Vapor task"
+"${VAPOR_CLI}" task run platform-cargo-test --workspace "${REPO_ROOT}"
 
 echo "test: all Vapor Platform Server checks passed"
