@@ -31,6 +31,9 @@ OFFLINE_RECOVERY_PATHS = {
     "deploy/scripts/README.txt",
     "deploy/scripts/README-state-only-recovery.txt",
 }
+RETIRED_BOOTSTRAP_PATHS = {
+    "target/vps-ssh-bootstrap.sh",
+}
 PLATFORM_SERVER_SOURCES = {
     "src/main.rs",
     "src/admin.rs",
@@ -60,6 +63,7 @@ def _is_non_deploy_path(path: str) -> bool:
         or path.startswith("deploy/tests/")
         or path == "deploy/scripts/deployment_scope.py"
         or path in OFFLINE_RECOVERY_PATHS
+        or path in RETIRED_BOOTSTRAP_PATHS
         or path.lower().endswith(".md")
         or path in IGNORED_ROOT_FILES
     )

@@ -48,6 +48,12 @@ class DeploymentScopeTests(unittest.TestCase):
             "none",
         )
 
+    def test_retired_vps_bootstrap_removal_does_not_request_deployment(self) -> None:
+        self.assertEqual(
+            SCOPE.classify_changed_paths(["target/vps-ssh-bootstrap.sh"]),
+            "none",
+        )
+
     def test_explicit_platform_server_sources_select_platform_target(self) -> None:
         self.assertEqual(
             SCOPE.classify_changed_paths(
