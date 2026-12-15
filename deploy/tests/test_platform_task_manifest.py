@@ -39,6 +39,12 @@ class PlatformTaskManifestTests(unittest.TestCase):
         self.assertEqual(workflow.count("dev-env install\n"), 2)
         self.assertNotIn("toolchain install", workflow)
 
+    def test_linux_vapor_operations_run_with_virtual_display(self) -> None:
+        workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+        self.assertIn("xvfb-run -a env VAPOR_CLI=vapor bash deploy/scripts/test.sh", workflow)
+        self.assertIn("xvfb-run -a vapor sdk --verbose --workspace", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

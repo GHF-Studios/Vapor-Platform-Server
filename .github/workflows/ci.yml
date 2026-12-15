@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Verify signed Vapor bootstrap, install its toolchain, and clone this revision through Vapor
+      - name: Verify signed Vapor bootstrap, prepare Developer setup, and clone this revision through Vapor
         shell: bash
         env:
           PLATFORM_REVISION: ${{ github.sha }}
@@ -168,7 +168,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$VAPOR_PLATFORM_SOURCE"
-          VAPOR_CLI=vapor deploy/scripts/test.sh
+          xvfb-run -a env VAPOR_CLI=vapor bash deploy/scripts/test.sh
 
       - name: Build the node-agent package through Vapor-managed release Cargo
         id: package
@@ -176,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$VAPOR_PLATFORM_SOURCE"
-          vapor sdk --verbose --workspace "$VAPOR_PLATFORM_SOURCE" build-release 2>&1 | tee "$RUNNER_TEMP/vapor-platform-build.log"
+          xvfb-run -a vapor sdk --verbose --workspace "$VAPOR_PLATFORM_SOURCE" build-release 2>&1 | tee "$RUNNER_TEMP/vapor-platform-build.log"
           target_dir="$(sed -n 's/^  cargo_target_dir: //p' "$RUNNER_TEMP/vapor-platform-build.log" | tail -n 1)"
           test -n "$target_dir"
           package_root="$VAPOR_ROOT/output/vapor-node-agent-package"
@@ -213,7 +213,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Verify signed Vapor bootstrap, install its toolchain, and clone this revision through Vapor
+      - name: Verify signed Vapor bootstrap, prepare Developer setup, and clone this revision through Vapor
         shell: pwsh
         env:
           PLATFORM_REVISION: ${{ github.sha }}
