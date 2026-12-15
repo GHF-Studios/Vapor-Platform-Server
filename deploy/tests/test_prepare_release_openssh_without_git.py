@@ -9,7 +9,6 @@ import tarfile
 import tempfile
 import unittest
 
-
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 PREPARE = REPO_ROOT / "deploy/scripts/prepare-vapor-release-bundle.sh"
 
@@ -51,13 +50,20 @@ class PrepareReleaseOpenSshTests(unittest.TestCase):
             archive = root / "vapor.tar.gz"
             key = root / "release-key.pem"
             output = root / "bundle"
-            app_manifest = root / "App.vapor.toml"
-            app_manifest.write_text(
-                '[root]\nname = "vapor-client"\norganization = "ghf-studios"\n',
+            product_manifest = root / "Product.vapor.toml"
+            product_manifest.write_text(
+                'schema = 1\n\n[product]\nname = "vapor"\norganization = "ghf-studios"\n',
+                encoding="utf-8",
+            )
+            release_manifest = root / "Standalone-Release.vapor.toml"
+            release_manifest.write_text(
+                'schema = 1\n\n[release]\nproduct = "ghf-studios/vapor"\n\n'
+                '[payload]\ntargets = ["x86_64-unknown-linux-gnu"]\n',
                 encoding="utf-8",
             )
             with tarfile.open(archive, "w:gz") as package:
-                package.add(app_manifest, arcname="App.vapor.toml")
+                package.add(product_manifest, arcname="Product.vapor.toml")
+                package.add(release_manifest, arcname="Standalone-Release.vapor.toml")
                 for name in required_runtime:
                     member = root / name
                     member.write_bytes(b"fixture")
@@ -79,17 +85,17 @@ class PrepareReleaseOpenSshTests(unittest.TestCase):
                 bash,
                 bash_path(PREPARE, bash),
                 bash_path(archive, bash),
-                    "0.5.0-pre-alpha-0.1.2",
-                    "stable",
-                    "linux-x86_64",
-                    "0.5.0",
-                    "vapor-release-test",
+                "0.5.0-pre-alpha-0.1.2",
+                "stable",
+                "linux-x86_64",
+                "0.5.0",
+                "vapor-release-test",
                 bash_path(key, bash),
                 bash_path(output, bash),
-                    "https://vapor.ghf-studios.site/docs/",
-                    "10.6p2",
+                "https://vapor.ghf-studios.site/docs/",
+                "10.6p2",
                 *(bash_path(path, bash) for path in assets),
-                ]
+            ]
             result = subprocess.run(prepare_command, capture_output=True, text=True)
             self.assertEqual(
                 result.returncode,
