@@ -10,6 +10,7 @@ TEST_SCRIPT = REPOSITORY_ROOT / "deploy/scripts/test.sh"
 class PlatformTaskManifestTests(unittest.TestCase):
     def test_platform_cargo_test_recipe_declares_every_workspace(self) -> None:
         expected = [
+            "task-version 1",
             "sdk --workspace . test",
             "sdk --workspace Vapor-Homepage-Server test",
             "sdk --workspace Vapor-Docs-Server test",
