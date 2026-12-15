@@ -123,8 +123,9 @@ jobs:
           printf 'VAPOR_ROOT=%s\n' "$vapor_root" >> "$GITHUB_ENV"
           printf 'VAPOR_HOME=%s\n' "$vapor_home" >> "$GITHUB_ENV"
           printf '%s\n' "$target_bin" >> "$GITHUB_PATH"
-          vapor-installer toolchain install
           vapor-installer superworkspace create
+          xvfb-run -a vapor-installer dev-env install --dry-run
+          xvfb-run -a vapor-installer dev-env install
 
           credential_helper="$RUNNER_TEMP/vapor-git-credential"
           cat > "$credential_helper" <<'SH'
@@ -328,10 +329,12 @@ jobs:
           $sourceRoot = Join-Path $requestedRoot 'sources\Vapor-Platform-Server'
           "VAPOR_PLATFORM_SOURCE=$sourceRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $targetBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & $installer toolchain install
-          if ($LASTEXITCODE -ne 0) { throw 'Vapor-managed toolchain installation failed' }
           & $installer superworkspace create
           if ($LASTEXITCODE -ne 0) { throw 'Vapor Superworkspace creation failed' }
+          & $installer dev-env install --dry-run
+          if ($LASTEXITCODE -ne 0) { throw 'Vapor Developer setup preview failed' }
+          & $installer dev-env install
+          if ($LASTEXITCODE -ne 0) { throw 'Vapor Developer setup failed' }
 
           $helper = Join-Path $env:RUNNER_TEMP 'vapor-git-credential.ps1'
           @'
