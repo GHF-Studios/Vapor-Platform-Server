@@ -137,6 +137,7 @@ import os
 import re
 import sys
 import tarfile
+import tomllib
 from pathlib import PurePosixPath
 from urllib.parse import urlparse
 
@@ -206,7 +207,8 @@ if size == 0:
 member_count = 0
 unpacked_size = 0
 archive_paths = set()
-app_manifest = None
+product_manifest = None
+standalone_release_manifest = None
 setup_member = None
 setup_digest = hashlib.sha256()
 setup_size = 0
@@ -270,11 +272,22 @@ try:
                 if normalized in archive_paths:
                     sys.exit(f"error: release archive contains duplicate or case-colliding paths: {name!r}")
                 archive_paths.add(normalized)
-            if normalized == "app.vapor.toml":
-                if not member.isfile() or member.size > 64 * 1024:
-                    sys.exit("error: App.vapor.toml must be a regular file no larger than 64 KiB")
+            if normalized in {"product.vapor.toml", "standalone-release.vapor.toml"}:
+                if not member.isfile() or member.size == 0 or member.size > 64 * 1024:
+                    sys.exit(f"error: {path.name} must be a non-empty regular file no larger than 64 KiB")
                 stream = package.extractfile(member)
-                app_manifest = stream.read(64 * 1024 + 1).decode("utf-8") if stream else None
+                if stream is None:
+                    sys.exit(f"error: could not read {path.name} from the release archive")
+                try:
+                    manifest_text = stream.read(64 * 1024 + 1).decode("utf-8")
+                except UnicodeDecodeError:
+                    sys.exit(f"error: {path.name} must contain UTF-8 TOML")
+                if normalized == "product.vapor.toml":
+                    product_manifest = manifest_text
+                else:
+                    standalone_release_manifest = manifest_text
+            if normalized == "app.vapor.toml":
+                sys.exit("error: release archive must not contain App.vapor.toml; app/depot identity is separate from the Vapor product")
             setup_relative = f"bin/{target}/{os.path.basename(os.environ['VAPOR_RELEASE_SETUP'])}".casefold()
             if normalized == setup_relative:
                 if not member.isfile() or member.size == 0 or member.size > 512 * 1024 * 1024:
@@ -297,22 +310,36 @@ except (OSError, tarfile.TarError) as error:
     sys.exit(f"error: release must be a readable gzip tar archive: {error}")
 if member_count == 0:
     sys.exit("error: release archive contains no files")
-if app_manifest is None:
-    sys.exit("error: archive must contain the dedicated standalone App.vapor.toml")
-section = None
-root_values = {}
-for line in app_manifest.splitlines():
-    line = line.split("#", 1)[0].strip()
-    if line.startswith("[") and line.endswith("]"):
-        section = line.strip("[]")
-        if section in {"root.steam", "root.content"}:
-            sys.exit("error: standalone App.vapor.toml must not contain Steam or game content metadata")
-        continue
-    if section == "root" and "=" in line:
-        key, value = line.split("=", 1)
-        root_values[key.strip()] = value.strip().strip('"')
-if root_values.get("name") != "vapor-client" or root_values.get("organization") != "ghf-studios":
-    sys.exit("error: App.vapor.toml does not identify the Vapor standalone product")
+if product_manifest is None:
+    sys.exit("error: archive must contain Product.vapor.toml")
+if standalone_release_manifest is None:
+    sys.exit("error: archive must contain Standalone-Release.vapor.toml")
+try:
+    product_data = tomllib.loads(product_manifest)
+    release_data = tomllib.loads(standalone_release_manifest)
+except tomllib.TOMLDecodeError as error:
+    sys.exit(f"error: standalone product and release manifests must be valid TOML: {error}")
+product = product_data.get("product")
+if (
+    type(product_data.get("schema")) is not int
+    or product_data["schema"] != 1
+    or not isinstance(product, dict)
+    or product.get("name") != "vapor"
+    or product.get("organization") != "ghf-studios"
+):
+    sys.exit("error: Product.vapor.toml does not identify the Vapor product")
+release = release_data.get("release")
+payload = release_data.get("payload")
+if (
+    type(release_data.get("schema")) is not int
+    or release_data["schema"] != 1
+    or not isinstance(release, dict)
+    or release.get("product") != "ghf-studios/vapor"
+    or not isinstance(payload, dict)
+    or not isinstance(payload.get("targets"), list)
+    or target not in payload["targets"]
+):
+    sys.exit("error: Standalone-Release.vapor.toml does not declare this Vapor product and target")
 missing_runtime = sorted(set(required_runtime) - archive_paths)
 if missing_runtime:
     sys.exit("error: release archive is missing required runtime files: " + ", ".join(missing_runtime))
