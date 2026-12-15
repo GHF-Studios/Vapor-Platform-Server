@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Verify signed Vapor bootstrap, install its toolchain, and clone this revision through Vapor
+      - name: Verify signed Vapor bootstrap, prepare Developer setup, and clone this revision through Vapor
         shell: bash
         env:
           PLATFORM_REVISION: ${{ github.sha }}
@@ -123,8 +123,9 @@ jobs:
           printf 'VAPOR_ROOT=%s\n' "$vapor_root" >> "$GITHUB_ENV"
           printf 'VAPOR_HOME=%s\n' "$vapor_home" >> "$GITHUB_ENV"
           printf '%s\n' "$target_bin" >> "$GITHUB_PATH"
-          vapor-installer toolchain install
           vapor-installer superworkspace create
+          xvfb-run -a vapor-installer dev-env install --dry-run
+          xvfb-run -a vapor-installer dev-env install
 
           credential_helper="$RUNNER_TEMP/vapor-git-credential"
           cat > "$credential_helper" <<'SH'
@@ -167,7 +168,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$VAPOR_PLATFORM_SOURCE"
-          VAPOR_CLI=vapor deploy/scripts/test.sh
+          xvfb-run -a env VAPOR_CLI=vapor bash deploy/scripts/test.sh
 
       - name: Build the node-agent package through Vapor-managed release Cargo
         id: package
@@ -175,7 +176,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$VAPOR_PLATFORM_SOURCE"
-          vapor sdk --verbose --workspace "$VAPOR_PLATFORM_SOURCE" build-release 2>&1 | tee "$RUNNER_TEMP/vapor-platform-build.log"
+          xvfb-run -a vapor sdk --verbose --workspace "$VAPOR_PLATFORM_SOURCE" build-release 2>&1 | tee "$RUNNER_TEMP/vapor-platform-build.log"
           target_dir="$(sed -n 's/^  cargo_target_dir: //p' "$RUNNER_TEMP/vapor-platform-build.log" | tail -n 1)"
           test -n "$target_dir"
           package_root="$VAPOR_ROOT/output/vapor-node-agent-package"
@@ -212,7 +213,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Verify signed Vapor bootstrap, install its toolchain, and clone this revision through Vapor
+      - name: Verify signed Vapor bootstrap, prepare Developer setup, and clone this revision through Vapor
         shell: pwsh
         env:
           PLATFORM_REVISION: ${{ github.sha }}
@@ -328,10 +329,12 @@ jobs:
           $sourceRoot = Join-Path $requestedRoot 'sources\Vapor-Platform-Server'
           "VAPOR_PLATFORM_SOURCE=$sourceRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $targetBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & $installer toolchain install
-          if ($LASTEXITCODE -ne 0) { throw 'Vapor-managed toolchain installation failed' }
           & $installer superworkspace create
           if ($LASTEXITCODE -ne 0) { throw 'Vapor Superworkspace creation failed' }
+          & $installer dev-env install --dry-run
+          if ($LASTEXITCODE -ne 0) { throw 'Vapor Developer setup preview failed' }
+          & $installer dev-env install
+          if ($LASTEXITCODE -ne 0) { throw 'Vapor Developer setup failed' }
 
           $helper = Join-Path $env:RUNNER_TEMP 'vapor-git-credential.ps1'
           @'
