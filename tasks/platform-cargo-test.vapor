@@ -1,4 +1,3 @@
-task-version 1
 sdk --workspace . test
 sdk --workspace Vapor-Homepage-Server test
 sdk --workspace Vapor-Docs-Server test
