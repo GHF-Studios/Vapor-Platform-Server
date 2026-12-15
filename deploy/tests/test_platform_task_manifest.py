@@ -32,6 +32,19 @@ class PlatformTaskManifestTests(unittest.TestCase):
         self.assertNotIn("PACKAGES=(", script)
         self.assertNotIn('"${VAPOR_CLI}" sdk \\\n', script)
 
+    def test_linux_and_windows_ci_bootstrap_full_developer_role(self) -> None:
+        workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+        self.assertEqual(workflow.count("dev-env install --dry-run"), 2)
+        self.assertEqual(workflow.count("dev-env install\n"), 2)
+        self.assertNotIn("toolchain install", workflow)
+
+    def test_linux_vapor_operations_run_with_virtual_display(self) -> None:
+        workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+        self.assertIn("xvfb-run -a env VAPOR_CLI=vapor bash deploy/scripts/test.sh", workflow)
+        self.assertIn("xvfb-run -a vapor sdk --verbose --workspace", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()
